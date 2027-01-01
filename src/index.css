@@ -1,0 +1,245 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-window: #161619;
+  --bg-canvas: #1c1c20;
+  --bg-surface: #232328;
+  --bg-surface-hover: #2a2a31;
+  --bg-input: #19191d;
+  --border-subtle: #313139;
+  --border-strong: #3f3f4a;
+  --text-primary: #f4f4f6;
+  --text-secondary: #b5b5c0;
+  --text-muted: #8a8a98;
+
+  /* Default customizable accent: Emerald Teal */
+  --accent: #10b981;
+  --accent-btn: #059669;
+  --accent-btn-hover: #047857;
+  --accent-btn-fg: #ffffff;
+  --accent-soft: rgba(16, 185, 129, 0.14);
+  --accent-border: rgba(16, 185, 129, 0.35);
+
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-body: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+[data-accent="steel"] {
+  --accent: #60a5fa;
+  --accent-btn: #2563eb;
+  --accent-btn-hover: #1d4ed8;
+  --accent-btn-fg: #ffffff;
+  --accent-soft: rgba(59, 130, 246, 0.15);
+  --accent-border: rgba(59, 130, 246, 0.38);
+}
+
+[data-accent="amber"] {
+  --accent: #f59e0b;
+  --accent-btn: #b45309;
+  --accent-btn-hover: #92400e;
+  --accent-btn-fg: #ffffff;
+  --accent-soft: rgba(217, 119, 6, 0.16);
+  --accent-border: rgba(217, 119, 6, 0.38);
+}
+
+[data-accent="slate"] {
+  --accent: #cbd5e1;
+  --accent-btn: #e2e8f0;
+  --accent-btn-hover: #f1f5f9;
+  --accent-btn-fg: #0f172a;
+  --accent-soft: rgba(148, 163, 184, 0.16);
+  --accent-border: rgba(148, 163, 184, 0.38);
+}
+
+@layer base {
+  html {
+    /* Adaptive root scaling prevents overly zoomed-in UI on 1366px/1440px laptops and 125%-200% Windows scaling */
+    font-size: 14px;
+  }
+
+  @media (max-width: 1600px), (max-height: 900px) {
+    html {
+      font-size: 13.5px;
+    }
+  }
+
+  @media (max-width: 1366px), (max-height: 768px) {
+    html {
+      font-size: 12.75px;
+    }
+  }
+
+  @media (max-width: 1024px) {
+    html {
+      font-size: 13px;
+    }
+  }
+
+  @media (min-width: 1921px) {
+    html {
+      font-size: 14.5px;
+    }
+  }
+
+  @media (min-width: 2561px) {
+    html {
+      font-size: 15.5px;
+    }
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--bg-window);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+    letter-spacing: 0.008em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    outline-color: var(--accent);
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native frameless desktop title bar drag regions */
+.app-drag {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* GPU-friendly tactile button animations */
+.btn-tactile {
+  transition:
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    opacity 150ms ease;
+  will-change: transform;
+}
+
+.btn-tactile:hover:not(:disabled) {
+  transform: translateY(-0.5px);
+}
+
+.btn-tactile:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn-tactile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-tactile,
+  .fade-enter {
+    transition: none !important;
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+@keyframes fadeEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fade-enter {
+  animation: fadeEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Subtle dark scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #3a3a44 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: #3a3a44;
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: #4c4c59;
+}
+
+/* Print / PDF BIR Report Layout */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-surface {
+    background: #ffffff !important;
+    color: #111827 !important;
+    border-color: #d1d5db !important;
+  }
+}
+
+.print-only {
+  display: none;
+}

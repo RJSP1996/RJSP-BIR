@@ -1,0 +1,6 @@
+{
+  "name": "RJSP BIR",
+  "description": "Local-first Bureau of Internal Revenue (BIR) profile, tax savings tracker, and eBIRForms auto-sync desktop application built by Rodney Jan S. Parian.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

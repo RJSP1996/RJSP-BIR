@@ -1,0 +1,753 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { computeUpcomingObligations, formatTin, normalizeFormCode } from '../shared/birForms.ts';
+import type {
+  AccentTheme,
+  AppSettings,
+  FiledReturn,
+  FilingObligation,
+  SavingsEntry,
+  SavingsTarget,
+  ScanLogEntry,
+  TaxpayerProfile,
+  TaxpayerClassification,
+  TaxRegime,
+  VatStatus,
+} from '../shared/types.ts';
+
+const DEFAULT_DATA_DIR = process.env.RJSP_BIR_DATA_DIR
+  ? path.resolve(process.env.RJSP_BIR_DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
+
+export const SAMPLE_EBIR_DIR = path.resolve(process.cwd(), 'ebirforms_sample', 'IAF_RDO_Copy');
+export const DB_PATH = path.join(DEFAULT_DATA_DIR, 'rjsp-bir.sqlite');
+
+let dbInstance: DatabaseSync | null = null;
+
+function ensureDir(dir: string): void {
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+}
+
+export function getDb(): DatabaseSync {
+  if (dbInstance) return dbInstance;
+  ensureDir(DEFAULT_DATA_DIR);
+  const db = new DatabaseSync(DB_PATH);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+  initializeSchema(db);
+  dbInstance = db;
+  return db;
+}
+
+function initializeSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS app_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS taxpayer_profile (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      full_name TEXT NOT NULL,
+      trade_name TEXT NOT NULL DEFAULT '',
+      tin TEXT NOT NULL DEFAULT '',
+      branch_code TEXT NOT NULL DEFAULT '00000',
+      rdo_code TEXT NOT NULL DEFAULT '',
+      rdo_name TEXT NOT NULL DEFAULT '',
+      classification TEXT NOT NULL,
+      tax_regime TEXT NOT NULL,
+      vat_status TEXT NOT NULL,
+      line_of_business TEXT NOT NULL DEFAULT '',
+      psic_code TEXT NOT NULL DEFAULT '',
+      registration_date TEXT NOT NULL DEFAULT '',
+      street_address TEXT NOT NULL DEFAULT '',
+      barangay TEXT NOT NULL DEFAULT '',
+      city_municipality TEXT NOT NULL DEFAULT '',
+      province TEXT NOT NULL DEFAULT '',
+      zip_code TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      contact_number TEXT NOT NULL DEFAULT '',
+      required_forms_json TEXT NOT NULL DEFAULT '[]',
+      ebir_directory TEXT NOT NULL DEFAULT '',
+      auto_sync_enabled INTEGER NOT NULL DEFAULT 1,
+      match_tin_on_sync INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS filed_returns (
+      id TEXT PRIMARY KEY,
+      source_file TEXT NOT NULL,
+      source_path TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      file_hash TEXT NOT NULL UNIQUE,
+      form_code TEXT NOT NULL,
+      form_version TEXT NOT NULL DEFAULT 'v7.9',
+      tin TEXT NOT NULL DEFAULT '',
+      branch_code TEXT NOT NULL DEFAULT '00000',
+      taxpayer_name TEXT NOT NULL DEFAULT '',
+      return_period TEXT NOT NULL,
+      period_end_date TEXT NOT NULL,
+      taxable_year INTEGER NOT NULL,
+      date_filed TEXT NOT NULL,
+      confirmation_number TEXT NOT NULL,
+      gross_sales REAL NOT NULL DEFAULT 0,
+      taxable_income REAL NOT NULL DEFAULT 0,
+      tax_due REAL NOT NULL DEFAULT 0,
+      tax_credits REAL NOT NULL DEFAULT 0,
+      penalties REAL NOT NULL DEFAULT 0,
+      amount_payable REAL NOT NULL DEFAULT 0,
+      amount_paid REAL NOT NULL DEFAULT 0,
+      filing_status TEXT NOT NULL DEFAULT 'FILED',
+      notes TEXT NOT NULL DEFAULT '',
+      synced_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_returns_form_year
+      ON filed_returns (form_code, taxable_year);
+    CREATE INDEX IF NOT EXISTS idx_returns_date_filed
+      ON filed_returns (date_filed DESC);
+
+    CREATE TABLE IF NOT EXISTS savings_entries (
+      id TEXT PRIMARY KEY,
+      entry_type TEXT NOT NULL CHECK (entry_type IN ('deposit', 'withdrawal', 'tax_payment')),
+      form_code TEXT NOT NULL,
+      taxable_period TEXT NOT NULL,
+      amount REAL NOT NULL CHECK (amount >= 0),
+      entry_date TEXT NOT NULL,
+      reference TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_savings_date
+      ON savings_entries (entry_date DESC);
+
+    CREATE TABLE IF NOT EXISTS savings_targets (
+      id TEXT PRIMARY KEY,
+      form_code TEXT NOT NULL,
+      taxable_period TEXT NOT NULL,
+      due_date TEXT NOT NULL,
+      target_amount REAL NOT NULL CHECK (target_amount >= 0),
+      notes TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS scan_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scanned_at TEXT NOT NULL,
+      directory TEXT NOT NULL,
+      trigger_type TEXT NOT NULL,
+      total_files_found INTEGER NOT NULL DEFAULT 0,
+      filed_imported INTEGER NOT NULL DEFAULT 0,
+      filed_updated INTEGER NOT NULL DEFAULT 0,
+      drafts_excluded INTEGER NOT NULL DEFAULT 0,
+      non_matching_tin_excluded INTEGER NOT NULL DEFAULT 0,
+      invalid_skipped INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL,
+      message TEXT NOT NULL
+    );
+  `);
+
+  const existingProfile = db.prepare('SELECT id FROM taxpayer_profile WHERE id = 1').get();
+  if (!existingProfile) {
+    const now = new Date().toISOString();
+    const defaultDir = fs.existsSync('C:\\eBIRForms\\IAF_RDO_Copy')
+      ? 'C:\\eBIRForms\\IAF_RDO_Copy'
+      : '';
+
+    db.prepare(`
+      INSERT INTO taxpayer_profile (
+        id, full_name, trade_name, tin, branch_code, rdo_code, rdo_name,
+        classification, tax_regime, vat_status, line_of_business, psic_code,
+        registration_date, street_address, barangay, city_municipality,
+        province, zip_code, email, contact_number, required_forms_json,
+        ebir_directory, auto_sync_enabled, match_tin_on_sync, updated_at
+      ) VALUES (
+        1, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?
+      )
+    `).run(
+      '',
+      '',
+      '',
+      '00000',
+      '',
+      '',
+      'Individual - Self-Employed / Professional',
+      '8_percent',
+      'Non-VAT (8% Option)',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '[]',
+      defaultDir,
+      1,
+      1,
+      now
+    );
+
+    setMeta('using_sample_data', '0', db);
+    setMeta('initialized_at', now, db);
+  }
+
+  const existingSettings = getMeta('settings_json', db);
+  if (!existingSettings) {
+    const defaults: AppSettings = {
+      accentTheme: 'emerald',
+      compactTables: false,
+      autoWatchIntervalSec: 30,
+      fiscalYearFilter: 'all',
+      currencySymbol: '₱',
+    };
+    setMeta('settings_json', JSON.stringify(defaults), db);
+  }
+}
+
+export function getMeta(key: string, db = getDb()): string | null {
+  const row = db.prepare('SELECT value FROM app_meta WHERE key = ?').get(key) as
+    | { value: string }
+    | undefined;
+  return row ? row.value : null;
+}
+
+export function setMeta(key: string, value: string, db = getDb()): void {
+  db.prepare(`
+    INSERT INTO app_meta (key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `).run(key, value);
+}
+
+export function getSettings(): AppSettings {
+  const raw = getMeta('settings_json');
+  const defaults: AppSettings = {
+    accentTheme: 'emerald',
+    compactTables: false,
+    autoWatchIntervalSec: 30,
+    fiscalYearFilter: 'all',
+    currencySymbol: '₱',
+  };
+  if (!raw) return defaults;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const allowedThemes: AccentTheme[] = ['emerald', 'steel', 'amber', 'slate'];
+    return {
+      accentTheme: parsed.accentTheme && allowedThemes.includes(parsed.accentTheme)
+        ? parsed.accentTheme
+        : 'emerald',
+      compactTables: Boolean(parsed.compactTables),
+      autoWatchIntervalSec: Number.isFinite(parsed.autoWatchIntervalSec)
+        ? Math.max(10, Math.min(300, Number(parsed.autoWatchIntervalSec)))
+        : 30,
+      fiscalYearFilter:
+        parsed.fiscalYearFilter === 'all' || typeof parsed.fiscalYearFilter === 'number'
+          ? parsed.fiscalYearFilter
+          : 'all',
+      currencySymbol: typeof parsed.currencySymbol === 'string' && parsed.currencySymbol.trim()
+        ? parsed.currencySymbol.trim().slice(0, 4)
+        : '₱',
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveSettings(next: Partial<AppSettings>): AppSettings {
+  const current = getSettings();
+  const merged: AppSettings = { ...current, ...next };
+  setMeta('settings_json', JSON.stringify(merged));
+  return getSettings();
+}
+
+export function getProfile(): TaxpayerProfile {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM taxpayer_profile WHERE id = 1').get() as Record<string, unknown>;
+  let requiredForms: string[] = [];
+  try {
+    const parsed = JSON.parse(String(row.required_forms_json || '[]'));
+    if (Array.isArray(parsed)) {
+      requiredForms = parsed.map((c) => normalizeFormCode(String(c))).filter(Boolean);
+    }
+  } catch {
+    requiredForms = [];
+  }
+
+  return {
+    id: 1,
+    fullName: String(row.full_name ?? ''),
+    tradeName: String(row.trade_name ?? ''),
+    tin: String(row.tin ?? ''),
+    branchCode: String(row.branch_code ?? '00000'),
+    rdoCode: String(row.rdo_code ?? ''),
+    rdoName: String(row.rdo_name ?? ''),
+    classification: String(row.classification) as TaxpayerClassification,
+    taxRegime: String(row.tax_regime) as TaxRegime,
+    vatStatus: String(row.vat_status) as VatStatus,
+    lineOfBusiness: String(row.line_of_business ?? ''),
+    psicCode: String(row.psic_code ?? ''),
+    registrationDate: String(row.registration_date ?? ''),
+    streetAddress: String(row.street_address ?? ''),
+    barangay: String(row.barangay ?? ''),
+    cityMunicipality: String(row.city_municipality ?? ''),
+    province: String(row.province ?? ''),
+    zipCode: String(row.zip_code ?? ''),
+    email: String(row.email ?? ''),
+    contactNumber: String(row.contact_number ?? ''),
+    requiredForms,
+    ebirDirectory: String(row.ebir_directory ?? ''),
+    autoSyncEnabled: Boolean(row.auto_sync_enabled),
+    matchTinOnSync: Boolean(row.match_tin_on_sync),
+    updatedAt: String(row.updated_at ?? ''),
+  };
+}
+
+export function updateProfile(patch: Partial<TaxpayerProfile>): TaxpayerProfile {
+  const db = getDb();
+  const current = getProfile();
+  const now = new Date().toISOString();
+
+  const merged: TaxpayerProfile = {
+    ...current,
+    ...patch,
+    id: 1,
+    requiredForms: Array.isArray(patch.requiredForms)
+      ? Array.from(new Set(patch.requiredForms.map((c) => normalizeFormCode(String(c))).filter(Boolean)))
+      : current.requiredForms,
+    tin: patch.tin !== undefined ? formatTin(String(patch.tin)) : current.tin,
+    branchCode:
+      patch.branchCode !== undefined
+        ? String(patch.branchCode).replace(/\D/g, '').padStart(5, '0').slice(0, 5)
+        : current.branchCode,
+    updatedAt: now,
+  };
+
+  if (merged.tin === 'Not set') merged.tin = '';
+
+  db.prepare(`
+    UPDATE taxpayer_profile SET
+      full_name = ?, trade_name = ?, tin = ?, branch_code = ?, rdo_code = ?, rdo_name = ?,
+      classification = ?, tax_regime = ?, vat_status = ?, line_of_business = ?, psic_code = ?,
+      registration_date = ?, street_address = ?, barangay = ?, city_municipality = ?,
+      province = ?, zip_code = ?, email = ?, contact_number = ?, required_forms_json = ?,
+      ebir_directory = ?, auto_sync_enabled = ?, match_tin_on_sync = ?, updated_at = ?
+    WHERE id = 1
+  `).run(
+    merged.fullName.trim(),
+    merged.tradeName.trim(),
+    merged.tin.trim(),
+    merged.branchCode.trim(),
+    merged.rdoCode.trim(),
+    merged.rdoName.trim(),
+    merged.classification,
+    merged.taxRegime,
+    merged.vatStatus,
+    merged.lineOfBusiness.trim(),
+    merged.psicCode.trim(),
+    merged.registrationDate.trim(),
+    merged.streetAddress.trim(),
+    merged.barangay.trim(),
+    merged.cityMunicipality.trim(),
+    merged.province.trim(),
+    merged.zipCode.trim(),
+    merged.email.trim(),
+    merged.contactNumber.trim(),
+    JSON.stringify(merged.requiredForms),
+    merged.ebirDirectory.trim(),
+    merged.autoSyncEnabled ? 1 : 0,
+    merged.matchTinOnSync ? 1 : 0,
+    now
+  );
+
+  return getProfile();
+}
+
+export function listFiledReturns(): FiledReturn[] {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT * FROM filed_returns
+       WHERE filing_status = 'FILED'
+       ORDER BY date_filed DESC, period_end_date DESC`
+    )
+    .all() as Record<string, unknown>[];
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    sourceFile: String(r.source_file),
+    sourcePath: String(r.source_path),
+    sourceType: String(r.source_type) as FiledReturn['sourceType'],
+    fileHash: String(r.file_hash),
+    formCode: String(r.form_code),
+    formVersion: String(r.form_version),
+    tin: String(r.tin),
+    branchCode: String(r.branch_code),
+    taxpayerName: String(r.taxpayer_name),
+    returnPeriod: String(r.return_period),
+    periodEndDate: String(r.period_end_date),
+    taxableYear: Number(r.taxable_year),
+    dateFiled: String(r.date_filed),
+    confirmationNumber: String(r.confirmation_number),
+    grossSales: Number(r.gross_sales),
+    taxableIncome: Number(r.taxable_income),
+    taxDue: Number(r.tax_due),
+    taxCredits: Number(r.tax_credits),
+    penalties: Number(r.penalties),
+    amountPayable: Number(r.amount_payable),
+    amountPaid: Number(r.amount_paid),
+    filingStatus: 'FILED',
+    notes: String(r.notes),
+    syncedAt: String(r.synced_at),
+  }));
+}
+
+export function upsertFiledReturn(
+  record: Omit<FiledReturn, 'id' | 'syncedAt'>
+): 'inserted' | 'updated' {
+  const db = getDb();
+  const now = new Date().toISOString();
+
+  const existing = db
+    .prepare('SELECT id FROM filed_returns WHERE file_hash = ?')
+    .get(record.fileHash) as { id: string } | undefined;
+
+  if (existing) {
+    db.prepare(`
+      UPDATE filed_returns SET
+        source_file = ?, source_path = ?, form_code = ?, form_version = ?,
+        tin = ?, branch_code = ?, taxpayer_name = ?, return_period = ?,
+        period_end_date = ?, taxable_year = ?, date_filed = ?, confirmation_number = ?,
+        gross_sales = ?, taxable_income = ?, tax_due = ?, tax_credits = ?,
+        penalties = ?, amount_payable = ?, amount_paid = ?, notes = ?, synced_at = ?
+      WHERE id = ?
+    `).run(
+      record.sourceFile,
+      record.sourcePath,
+      normalizeFormCode(record.formCode),
+      record.formVersion,
+      record.tin,
+      record.branchCode,
+      record.taxpayerName,
+      record.returnPeriod,
+      record.periodEndDate,
+      record.taxableYear,
+      record.dateFiled,
+      record.confirmationNumber,
+      record.grossSales,
+      record.taxableIncome,
+      record.taxDue,
+      record.taxCredits,
+      record.penalties,
+      record.amountPayable,
+      record.amountPaid,
+      record.notes,
+      now,
+      existing.id
+    );
+    return 'updated';
+  }
+
+  const id = `ret_${crypto.randomUUID()}`;
+  db.prepare(`
+    INSERT INTO filed_returns (
+      id, source_file, source_path, source_type, file_hash, form_code, form_version,
+      tin, branch_code, taxpayer_name, return_period, period_end_date, taxable_year,
+      date_filed, confirmation_number, gross_sales, taxable_income, tax_due, tax_credits,
+      penalties, amount_payable, amount_paid, filing_status, notes, synced_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'FILED', ?, ?)
+  `).run(
+    id,
+    record.sourceFile,
+    record.sourcePath,
+    record.sourceType,
+    record.fileHash,
+    normalizeFormCode(record.formCode),
+    record.formVersion,
+    record.tin,
+    record.branchCode,
+    record.taxpayerName,
+    record.returnPeriod,
+    record.periodEndDate,
+    record.taxableYear,
+    record.dateFiled,
+    record.confirmationNumber,
+    record.grossSales,
+    record.taxableIncome,
+    record.taxDue,
+    record.taxCredits,
+    record.penalties,
+    record.amountPayable,
+    record.amountPaid,
+    record.notes,
+    now
+  );
+  return 'inserted';
+}
+
+export function deleteFiledReturn(id: string): boolean {
+  const db = getDb();
+  const res = db.prepare('DELETE FROM filed_returns WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+export function listSavingsEntries(): SavingsEntry[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM savings_entries ORDER BY entry_date DESC, created_at DESC')
+    .all() as Record<string, unknown>[];
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    entryType: String(r.entry_type) as SavingsEntry['entryType'],
+    formCode: String(r.form_code),
+    taxablePeriod: String(r.taxable_period),
+    amount: Number(r.amount),
+    entryDate: String(r.entry_date),
+    reference: String(r.reference),
+    notes: String(r.notes),
+    createdAt: String(r.created_at),
+  }));
+}
+
+export function addSavingsEntry(input: Omit<SavingsEntry, 'id' | 'createdAt'>): SavingsEntry {
+  const db = getDb();
+  const id = `sav_${crypto.randomUUID()}`;
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO savings_entries (
+      id, entry_type, form_code, taxable_period, amount, entry_date, reference, notes, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id,
+    input.entryType,
+    normalizeFormCode(input.formCode),
+    input.taxablePeriod.trim(),
+    Math.max(0, Number(input.amount) || 0),
+    input.entryDate.trim(),
+    input.reference.trim(),
+    input.notes.trim(),
+    now
+  );
+  return {
+    ...input,
+    id,
+    formCode: normalizeFormCode(input.formCode),
+    createdAt: now,
+  };
+}
+
+export function updateSavingsEntry(
+  id: string,
+  patch: Partial<Omit<SavingsEntry, 'id' | 'createdAt'>>
+): SavingsEntry | null {
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM savings_entries WHERE id = ?').get(id) as
+    | Record<string, unknown>
+    | undefined;
+  if (!existing) return null;
+
+  const next = {
+    entryType: (patch.entryType ?? String(existing.entry_type)) as SavingsEntry['entryType'],
+    formCode: normalizeFormCode(patch.formCode ?? String(existing.form_code)),
+    taxablePeriod: (patch.taxablePeriod ?? String(existing.taxable_period)).trim(),
+    amount: patch.amount !== undefined ? Math.max(0, Number(patch.amount) || 0) : Number(existing.amount),
+    entryDate: (patch.entryDate ?? String(existing.entry_date)).trim(),
+    reference: (patch.reference ?? String(existing.reference)).trim(),
+    notes: (patch.notes ?? String(existing.notes)).trim(),
+  };
+
+  db.prepare(`
+    UPDATE savings_entries
+    SET entry_type = ?, form_code = ?, taxable_period = ?, amount = ?, entry_date = ?, reference = ?, notes = ?
+    WHERE id = ?
+  `).run(
+    next.entryType,
+    next.formCode,
+    next.taxablePeriod,
+    next.amount,
+    next.entryDate,
+    next.reference,
+    next.notes,
+    id
+  );
+
+  return {
+    id,
+    ...next,
+    createdAt: String(existing.created_at),
+  };
+}
+
+export function deleteSavingsEntry(id: string): boolean {
+  const db = getDb();
+  const res = db.prepare('DELETE FROM savings_entries WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+export function listSavingsTargets(): SavingsTarget[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM savings_targets ORDER BY due_date ASC')
+    .all() as Record<string, unknown>[];
+  return rows.map((r) => ({
+    id: String(r.id),
+    formCode: String(r.form_code),
+    taxablePeriod: String(r.taxable_period),
+    dueDate: String(r.due_date),
+    targetAmount: Number(r.target_amount),
+    notes: String(r.notes),
+    updatedAt: String(r.updated_at),
+  }));
+}
+
+export function upsertSavingsTarget(input: {
+  id?: string;
+  formCode: string;
+  taxablePeriod: string;
+  dueDate: string;
+  targetAmount: number;
+  notes?: string;
+}): SavingsTarget {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const id = input.id || `tgt_${crypto.randomUUID()}`;
+  const normalizedCode = normalizeFormCode(input.formCode);
+  const amount = Math.max(0, Number(input.targetAmount) || 0);
+
+  db.prepare(`
+    INSERT INTO savings_targets (id, form_code, taxable_period, due_date, target_amount, notes, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      form_code = excluded.form_code,
+      taxable_period = excluded.taxable_period,
+      due_date = excluded.due_date,
+      target_amount = excluded.target_amount,
+      notes = excluded.notes,
+      updated_at = excluded.updated_at
+  `).run(id, normalizedCode, input.taxablePeriod.trim(), input.dueDate.trim(), amount, (input.notes ?? '').trim(), now);
+
+  return {
+    id,
+    formCode: normalizedCode,
+    taxablePeriod: input.taxablePeriod.trim(),
+    dueDate: input.dueDate.trim(),
+    targetAmount: amount,
+    notes: (input.notes ?? '').trim(),
+    updatedAt: now,
+  };
+}
+
+export function deleteSavingsTarget(id: string): boolean {
+  const db = getDb();
+  const res = db.prepare('DELETE FROM savings_targets WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+export function addScanLog(entry: Omit<ScanLogEntry, 'id' | 'scannedAt'>): ScanLogEntry {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const result = db.prepare(`
+    INSERT INTO scan_logs (
+      scanned_at, directory, trigger_type, total_files_found,
+      filed_imported, filed_updated, drafts_excluded,
+      non_matching_tin_excluded, invalid_skipped, status, message
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    now,
+    entry.directory,
+    entry.trigger,
+    entry.totalFilesFound,
+    entry.filedImported,
+    entry.filedUpdated,
+    entry.draftsExcluded,
+    entry.nonMatchingTinExcluded,
+    entry.invalidSkipped,
+    entry.status,
+    entry.message
+  );
+
+  // Keep scan logs lean for long-running desktop sessions
+  db.exec(`
+    DELETE FROM scan_logs WHERE id NOT IN (
+      SELECT id FROM scan_logs ORDER BY id DESC LIMIT 100
+    )
+  `);
+
+  return {
+    ...entry,
+    id: Number(result.lastInsertRowid),
+    scannedAt: now,
+  };
+}
+
+export function listScanLogs(limit = 20): ScanLogEntry[] {
+  const db = getDb();
+  const safeLimit = Math.max(1, Math.min(100, limit));
+  const rows = db
+    .prepare('SELECT * FROM scan_logs ORDER BY id DESC LIMIT ?')
+    .all(safeLimit) as Record<string, unknown>[];
+
+  return rows.map((r) => ({
+    id: Number(r.id),
+    scannedAt: String(r.scanned_at),
+    directory: String(r.directory),
+    trigger: String(r.trigger_type) as ScanLogEntry['trigger'],
+    totalFilesFound: Number(r.total_files_found),
+    filedImported: Number(r.filed_imported),
+    filedUpdated: Number(r.filed_updated),
+    draftsExcluded: Number(r.drafts_excluded),
+    nonMatchingTinExcluded: Number(r.non_matching_tin_excluded),
+    invalidSkipped: Number(r.invalid_skipped),
+    status: String(r.status) as ScanLogEntry['status'],
+    message: String(r.message),
+  }));
+}
+
+export function getObligationsForCurrentState(): FilingObligation[] {
+  const profile = getProfile();
+  const returns = listFiledReturns();
+  return computeUpcomingObligations(profile.requiredForms, returns);
+}
+
+export function clearTransactionalData(): void {
+  const db = getDb();
+  db.exec(`
+    DELETE FROM filed_returns;
+    DELETE FROM savings_entries;
+    DELETE FROM savings_targets;
+    DELETE FROM scan_logs;
+  `);
+  setMeta('using_sample_data', '0');
+}
+
+export function resetProfileAndData(): void {
+  const db = getDb();
+  const now = new Date().toISOString();
+  clearTransactionalData();
+  db.prepare(`
+    UPDATE taxpayer_profile SET
+      full_name = '', trade_name = '', tin = '', branch_code = '00000',
+      rdo_code = '', rdo_name = '', line_of_business = '', psic_code = '',
+      registration_date = '', street_address = '', barangay = '',
+      city_municipality = '', province = '', zip_code = '', email = '',
+      contact_number = '', required_forms_json = '[]', updated_at = ?
+    WHERE id = 1
+  `).run(now);
+}

@@ -1,0 +1,50 @@
+appId: com.rjsp.bir
+productName: RJSP BIR
+copyright: Copyright © 2027 Rodney Jan S. Parian (RJSP)
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - electron/**/*
+  - server/**/*
+  - shared/**/*
+  - server.ts
+  - build/icon.ico
+  - build/icons/**/*
+  - package.json
+  - node_modules/**/*
+  - '!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}'
+  - '!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}'
+  - '!**/*.test.ts'
+  - '!data/**'
+  - '!release/**'
+  - '!build-kit/**'
+  - '!.playwright-cli/**'
+
+extraResources:
+  - from: build/icon.ico
+    to: build/icon.ico
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: RJSP-BIR-Setup-${version}.exe
+  publisherName: Rodney Jan S. Parian
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: RJSP BIR
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  uninstallDisplayName: RJSP BIR
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true

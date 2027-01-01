@@ -1,0 +1,327 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { normalizeTin } from '../shared/birForms.ts';
+import { parseEbirXml } from '../shared/ebirParser.ts';
+import type { DetectedDirectory, ScanLogEntry } from '../shared/types.ts';
+import {
+  addScanLog,
+  getProfile,
+  upsertFiledReturn,
+} from './db.ts';
+
+const MAX_XML_BYTES = 5 * 1024 * 1024; // 5 MB safety limit per XML file
+const MAX_SCAN_DEPTH = 3;
+const MAX_FILES_PER_SCAN = 1500;
+
+export function getCandidateEbirDirectories(): { path: string; label: string }[] {
+  const home = os.homedir();
+  const list: { path: string; label: string }[] = [];
+
+  if (process.platform === 'win32') {
+    list.push(
+      { path: 'C:\\eBIRForms', label: 'eBIRForms Installation (C:\\eBIRForms)' },
+      { path: 'C:\\eBIRForms\\IAF_RDO_Copy', label: 'eBIRForms Default (IAF_RDO_Copy)' },
+      { path: 'C:\\eBIRForms\\saves', label: 'eBIRForms Default (saves)' },
+      { path: 'C:\\Program Files (x86)\\eBIRForms', label: 'Program Files (x86) eBIRForms' },
+      { path: 'C:\\Program Files\\eBIRForms', label: 'Program Files eBIRForms' },
+      { path: 'D:\\eBIRForms', label: 'Secondary Drive (D:\\eBIRForms)' },
+      { path: path.join(home, 'Documents', 'eBIRForms'), label: 'Documents\\eBIRForms' }
+    );
+  } else {
+    list.push(
+      { path: path.join(home, 'eBIRForms'), label: 'Home eBIRForms Installation' },
+      { path: path.join(home, 'eBIRForms', 'IAF_RDO_Copy'), label: 'Home eBIRForms (IAF_RDO_Copy)' },
+      { path: path.join(home, 'Documents', 'eBIRForms'), label: 'Documents/eBIRForms' }
+    );
+  }
+
+  return list;
+}
+
+function collectXmlFiles(rootDir: string, depth = 0, out: string[] = []): string[] {
+  if (depth > MAX_SCAN_DEPTH || out.length >= MAX_FILES_PER_SCAN) return out;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(rootDir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+
+  for (const entry of entries) {
+    if (out.length >= MAX_FILES_PER_SCAN) break;
+    const full = path.resolve(rootDir, entry.name);
+    if (!full.startsWith(rootDir + path.sep)) continue;
+
+    if (entry.isDirectory()) {
+      collectXmlFiles(full, depth + 1, out);
+    } else if (entry.isFile()) {
+      const lower = entry.name.toLowerCase();
+      if (lower.endsWith('.xml') || lower.endsWith('.ebir')) {
+        out.push(full);
+      }
+    }
+  }
+  return out;
+}
+
+export function detectEbirDirectories(): DetectedDirectory[] {
+  return getCandidateEbirDirectories().map((candidate) => {
+    const resolved = path.resolve(candidate.path);
+    let exists = false;
+    let xmlCount = 0;
+    try {
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+        exists = true;
+        xmlCount = collectXmlFiles(resolved).length;
+      }
+    } catch {
+      exists = false;
+      xmlCount = 0;
+    }
+    return {
+      path: resolved,
+      label: candidate.label,
+      exists,
+      xmlCount,
+    };
+  });
+}
+
+export function hashContent(content: string): string {
+  return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
+export function scanDirectoryAndSync(
+  directoryOverride?: string,
+  trigger: ScanLogEntry['trigger'] = 'manual'
+): ScanLogEntry {
+  const profile = getProfile();
+  const targetRaw = (directoryOverride ?? profile.ebirDirectory ?? '').trim();
+
+  if (!targetRaw || targetRaw.includes('\0')) {
+    return addScanLog({
+      directory: targetRaw || '(none)',
+      trigger,
+      totalFilesFound: 0,
+      filedImported: 0,
+      filedUpdated: 0,
+      draftsExcluded: 0,
+      nonMatchingTinExcluded: 0,
+      invalidSkipped: 0,
+      status: 'directory_not_found',
+      message: 'No eBIRForms directory configured.',
+    });
+  }
+
+  const resolvedInput = path.resolve(targetRaw);
+  if (!fs.existsSync(resolvedInput) || !fs.statSync(resolvedInput).isDirectory()) {
+    return addScanLog({
+      directory: resolvedInput,
+      trigger,
+      totalFilesFound: 0,
+      filedImported: 0,
+      filedUpdated: 0,
+      draftsExcluded: 0,
+      nonMatchingTinExcluded: 0,
+      invalidSkipped: 0,
+      status: 'directory_not_found',
+      message: `Directory not found: ${resolvedInput}`,
+    });
+  }
+
+  // If the user selected the eBIRForms program root, check IAF_RDO_Copy and saves automatically
+  const subCandidates = ['IAF_RDO_Copy', 'saves']
+    .map((sub) => path.join(resolvedInput, sub))
+    .filter((subPath) => {
+      try {
+        return fs.existsSync(subPath) && fs.statSync(subPath).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+  const xmlSet = new Set<string>();
+  if (subCandidates.length > 0) {
+    for (const sub of subCandidates) {
+      for (const f of collectXmlFiles(sub)) xmlSet.add(f);
+    }
+  }
+  for (const f of collectXmlFiles(resolvedInput)) xmlSet.add(f);
+  const resolvedDir = resolvedInput;
+  const xmlFiles = Array.from(xmlSet);
+  const profileTin = normalizeTin(profile.tin);
+
+  let filedImported = 0;
+  let filedUpdated = 0;
+  let draftsExcluded = 0;
+  let nonMatchingTinExcluded = 0;
+  let invalidSkipped = 0;
+
+  for (const fullPath of xmlFiles) {
+    try {
+      const stat = fs.statSync(fullPath);
+      if (stat.size > MAX_XML_BYTES) {
+        invalidSkipped++;
+        continue;
+      }
+      const content = fs.readFileSync(fullPath, 'utf8');
+      const fileHash = hashContent(content);
+      const parsed = parseEbirXml(content, path.basename(fullPath), fullPath, fileHash);
+
+      if (!parsed.isValidXml) {
+        invalidSkipped++;
+        continue;
+      }
+      if (!parsed.isFiled || !parsed.record) {
+        draftsExcluded++;
+        continue;
+      }
+      if (
+        profile.matchTinOnSync &&
+        profileTin.length === 9 &&
+        parsed.rawTin &&
+        parsed.rawTin.length === 9 &&
+        parsed.rawTin !== profileTin
+      ) {
+        nonMatchingTinExcluded++;
+        continue;
+      }
+
+      const action = upsertFiledReturn(parsed.record);
+      if (action === 'inserted') filedImported++;
+      else filedUpdated++;
+    } catch {
+      invalidSkipped++;
+    }
+  }
+
+  const message =
+    xmlFiles.length === 0
+      ? 'No XML or .ebir files found in directory.'
+      : `Scanned ${xmlFiles.length} file(s): ${filedImported} new filed, ${filedUpdated} synced, ${draftsExcluded} unfiled draft(s) excluded` +
+        (nonMatchingTinExcluded > 0 ? `, ${nonMatchingTinExcluded} different TIN excluded` : '') +
+        (invalidSkipped > 0 ? `, ${invalidSkipped} invalid skipped` : '') +
+        '.';
+
+  return addScanLog({
+    directory: resolvedDir,
+    trigger,
+    totalFilesFound: xmlFiles.length,
+    filedImported,
+    filedUpdated,
+    draftsExcluded,
+    nonMatchingTinExcluded,
+    invalidSkipped,
+    status: 'ok',
+    message,
+  });
+}
+
+export function ingestUploadedXmlFiles(
+  files: { filename: string; content: string }[]
+): ScanLogEntry {
+  const profile = getProfile();
+  const profileTin = normalizeTin(profile.tin);
+
+  let filedImported = 0;
+  let filedUpdated = 0;
+  let draftsExcluded = 0;
+  let nonMatchingTinExcluded = 0;
+  let invalidSkipped = 0;
+
+  for (const file of files.slice(0, 100)) {
+    const safeName = path.basename(String(file.filename || 'return.xml'));
+    const content = String(file.content || '');
+    if (!content || Buffer.byteLength(content, 'utf8') > MAX_XML_BYTES) {
+      invalidSkipped++;
+      continue;
+    }
+
+    const fileHash = hashContent(content);
+    const parsed = parseEbirXml(content, safeName, `uploaded://${safeName}`, fileHash);
+    if (!parsed.isValidXml) {
+      invalidSkipped++;
+      continue;
+    }
+    if (!parsed.isFiled || !parsed.record) {
+      draftsExcluded++;
+      continue;
+    }
+    if (
+      profile.matchTinOnSync &&
+      profileTin.length === 9 &&
+      parsed.rawTin &&
+      parsed.rawTin.length === 9 &&
+      parsed.rawTin !== profileTin
+    ) {
+      nonMatchingTinExcluded++;
+      continue;
+    }
+
+    const action = upsertFiledReturn(parsed.record);
+    if (action === 'inserted') filedImported++;
+    else filedUpdated++;
+  }
+
+  return addScanLog({
+    directory: 'Direct XML Upload',
+    trigger: 'upload',
+    totalFilesFound: files.length,
+    filedImported,
+    filedUpdated,
+    draftsExcluded,
+    nonMatchingTinExcluded,
+    invalidSkipped,
+    status: 'ok',
+    message: `Uploaded ${files.length} file(s): ${filedImported} filed imported, ${filedUpdated} updated, ${draftsExcluded} unfiled draft(s) excluded.`,
+  });
+}
+
+// Debounced filesystem watcher for automatic real-time sync
+let activeWatcher: fs.FSWatcher | null = null;
+let watchedDir = '';
+let watchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function refreshDirectoryWatcher(): void {
+  const profile = getProfile();
+  const target = profile.ebirDirectory ? path.resolve(profile.ebirDirectory) : '';
+
+  if (!profile.autoSyncEnabled || !target || !fs.existsSync(target)) {
+    if (activeWatcher) {
+      activeWatcher.close();
+      activeWatcher = null;
+      watchedDir = '';
+    }
+    return;
+  }
+
+  if (watchedDir === target && activeWatcher) return;
+
+  if (activeWatcher) {
+    activeWatcher.close();
+    activeWatcher = null;
+  }
+
+  try {
+    activeWatcher = fs.watch(target, { recursive: false }, (_eventType, filename) => {
+      if (!filename) return;
+      const lower = filename.toLowerCase();
+      if (!lower.endsWith('.xml') && !lower.endsWith('.ebir')) return;
+
+      if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
+      watchDebounceTimer = setTimeout(() => {
+        scanDirectoryAndSync(target, 'auto_watch');
+      }, 600);
+    });
+    watchedDir = target;
+  } catch {
+    activeWatcher = null;
+    watchedDir = '';
+  }
+}
