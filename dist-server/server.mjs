@@ -174,6 +174,37 @@ function formatTin(tin, branchCode) {
   }
   return formattedBase;
 }
+function formatEbirTaxpayerName(parts) {
+  const last = String(parts.lastName ?? "").trim().replace(/\s+/g, " ");
+  const first = String(parts.firstName ?? "").trim().replace(/\s+/g, " ");
+  const middle = String(parts.middleName ?? "").trim().replace(/\s+/g, " ");
+  return [last, first, middle].filter(Boolean).join(", ");
+}
+function parseEbirTaxpayerName(fullName) {
+  const cleaned = String(fullName ?? "").trim();
+  if (!cleaned) {
+    return { lastName: "", firstName: "", middleName: "" };
+  }
+  if (cleaned.includes(",")) {
+    const segments = cleaned.split(",").map((s) => s.trim().replace(/\s+/g, " "));
+    return {
+      lastName: segments[0] ?? "",
+      firstName: segments[1] ?? "",
+      middleName: segments.slice(2).filter(Boolean).join(" ")
+    };
+  }
+  return {
+    lastName: cleaned,
+    firstName: "",
+    middleName: ""
+  };
+}
+function normalizeEbirIndividualName(rawName) {
+  const trimmed = String(rawName ?? "").trim();
+  if (!trimmed) return "";
+  if (!trimmed.includes(",")) return trimmed.replace(/\s+/g, " ");
+  return trimmed.split(",").map((s) => s.trim().replace(/\s+/g, " ")).filter(Boolean).join(", ");
+}
 function toIsoDate(year, month1Based, day) {
   const dt = new Date(Date.UTC(year, month1Based - 1, day));
   const y = dt.getUTCFullYear();
@@ -550,7 +581,7 @@ function extractXmlTags(xmlContent) {
   const tags = /* @__PURE__ */ new Map();
   if (!xmlContent || typeof xmlContent !== "string") return tags;
   const sanitized = xmlContent.replace(/<!DOCTYPE[\s\S]*?>/gi, "").replace(/<!ENTITY[\s\S]*?>/gi, "").replace(/<!--[\s\S]*?-->/g, "").replace(/<\?xml[\s\S]*?\?>/gi, "");
-  const leafPattern = /<([A-Za-z0-9_.:-]+)(?:\s[^>]*)?>\s*(?:<!\[CDATA\[([\s\S]*?)\]\]>|([^<]*))\s*<\/\1>/g;
+  const leafPattern = /<([A-Za-z0-9_.:-]+)(?:\s[^>]*)?>(?:\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*|([^<]*))<\/\1>/g;
   let match;
   while ((match = leafPattern.exec(sanitized)) !== null) {
     const rawName = match[1].includes(":") ? match[1].split(":").pop() : match[1];
@@ -561,9 +592,9 @@ function extractXmlTags(xmlContent) {
       tags.set(key, value);
     }
   }
-  const attrTagPattern = /<([A-Za-z0-9_.:-]+)\s+([^>]+?)\/?\s*>/g;
+  const attrTagPattern = /<([A-Za-z0-9_.:-]+)\s+([^>]*?)>/g;
   while ((match = attrTagPattern.exec(sanitized)) !== null) {
-    const attrsStr = match[2];
+    const attrsStr = match[2].replace(/\/\s*$/, "");
     const attrPattern = /([A-Za-z0-9_:-]+)\s*=\s*"([^"]*)"/g;
     let attrMatch;
     while ((attrMatch = attrPattern.exec(attrsStr)) !== null) {
@@ -938,6 +969,9 @@ var PROFILE_EXTENSIONS = /* @__PURE__ */ new Set([".xml", ".ebir", ".json", ".cf
 var FIELD_KEY_PATTERNS = [
   ["tin", /^(?:txt)?(?:tp)?tin(?:_?no|_?num|_?number)?$/i],
   ["branchCode", /^(?:txt)?(?:branch|br)(?:_?code|_?cd)?$/i],
+  ["lastName", /^(?:txt)?(?:tp|taxpayer)?(?:last_?name|l_?name|surname|family_?name)$/i],
+  ["firstName", /^(?:txt)?(?:tp|taxpayer)?(?:first_?name|f_?name|given_?name)$/i],
+  ["middleName", /^(?:txt)?(?:tp|taxpayer)?(?:middle_?name|m_?name|middle_?initial|mi)$/i],
   ["fullName", /^(?:txt)?(?:tp|taxpayer)?(?:full_?|reg(?:istered)?_?)?name$/i],
   ["tradeName", /^(?:txt)?(?:trade|business|bus|dba)_?name$/i],
   ["rdoCode", /^(?:txt)?rdo(?:_?code|_?cd)?$/i],
@@ -955,6 +989,9 @@ var FIELD_KEY_LOOSE_PATTERNS = [
   ["tin", /tin/i],
   ["branchCode", /branch/i],
   ["tradeName", /trade|dba/i],
+  ["lastName", /last.*name|lname|surname|family.*name/i],
+  ["firstName", /first.*name|fname|given.*name/i],
+  ["middleName", /middle.*name|mname|middle.*init/i],
   ["fullName", /taxpayer.*name|tp.*name|full.*name|reg.*name|registered.*name|entity.*name|^name$/i],
   ["rdoCode", /rdo/i],
   ["lineOfBusiness", /line.*bus|lob|activity/i],
@@ -1085,7 +1122,13 @@ function getProfileFieldValue(profile, key, fmt) {
     case "branchCode":
       return formatBranchForEbir(profile.branchCode, fmt.branchStyle);
     case "fullName":
-      return profile.fullName.trim();
+      return normalizeEbirIndividualName(profile.fullName);
+    case "lastName":
+      return parseEbirTaxpayerName(profile.fullName).lastName;
+    case "firstName":
+      return parseEbirTaxpayerName(profile.fullName).firstName;
+    case "middleName":
+      return parseEbirTaxpayerName(profile.fullName).middleName;
     case "tradeName":
       return profile.tradeName.trim();
     case "rdoCode":
@@ -1147,7 +1190,11 @@ function mapPairsToProfileRecord(sourcePath, rawPairs, fieldMap) {
   };
   const rawTin = get("tin");
   const tin9 = normalizeTin(rawTin);
-  const fullName = get("fullName");
+  const lastName = get("lastName");
+  const firstName = get("firstName");
+  const middleName = get("middleName");
+  const composedFromParts = lastName || firstName || middleName ? formatEbirTaxpayerName({ lastName, firstName, middleName }) : "";
+  const fullName = composedFromParts || normalizeEbirIndividualName(get("fullName"));
   if (tin9.length !== 9 && !fullName) return null;
   const digits = rawTin.replace(/\D/g, "");
   const inferredBranch = get("branchCode") || (digits.length >= 12 ? digits.slice(9, 14).padStart(5, "0") : "00000");
@@ -1590,6 +1637,9 @@ function buildAdaptedXmlEntry(profile, fmt) {
     "tin",
     "branchCode",
     "fullName",
+    "lastName",
+    "firstName",
+    "middleName",
     "tradeName",
     "rdoCode",
     "lineOfBusiness",
@@ -2183,7 +2233,7 @@ function createBlankProfileRow(db, partial) {
         ?, ?, ?, ?
       )
     `).run(
-    (partial?.fullName ?? "").trim(),
+    String(partial?.classification ?? "Individual - Self-Employed / Professional").startsWith("Non-Individual") ? (partial?.fullName ?? "").trim() : normalizeEbirIndividualName(partial?.fullName ?? ""),
     (partial?.tradeName ?? "").trim(),
     tin,
     branchCode,
@@ -2790,7 +2840,7 @@ function updateProfile(patch, profileId) {
       ebir_directory = ?, auto_sync_enabled = ?, match_tin_on_sync = ?, updated_at = ?
     WHERE id = ?
   `).run(
-    merged.fullName.trim(),
+    merged.classification.startsWith("Non-Individual") ? merged.fullName.trim() : normalizeEbirIndividualName(merged.fullName),
     merged.tradeName.trim(),
     merged.tin.trim(),
     merged.branchCode.trim(),
@@ -3562,6 +3612,30 @@ import crypto3 from "node:crypto";
 var MAX_XML_BYTES = 5 * 1024 * 1024;
 var MAX_SCAN_DEPTH3 = 3;
 var MAX_FILES_PER_SCAN = 1500;
+var SKIP_SCAN_DIRS = /* @__PURE__ */ new Set([
+  "node_modules",
+  ".git",
+  "jre",
+  "java",
+  "bin",
+  "lib",
+  "help",
+  "docs",
+  "xslt",
+  "xsd",
+  "schema",
+  "schemas",
+  "fonts",
+  "images",
+  "img",
+  "css",
+  "js",
+  "classes",
+  "logs",
+  "temp",
+  "tmp",
+  "install"
+]);
 function getCandidateEbirDirectories() {
   const home = os.homedir();
   const list = [];
@@ -3584,8 +3658,8 @@ function getCandidateEbirDirectories() {
   }
   return list;
 }
-function collectXmlFiles(rootDir, depth = 0, out = []) {
-  if (depth > MAX_SCAN_DEPTH3 || out.length >= MAX_FILES_PER_SCAN) return out;
+function collectXmlFiles(rootDir, depth = 0, out = [], maxDepth = MAX_SCAN_DEPTH3, maxFiles = MAX_FILES_PER_SCAN) {
+  if (depth > maxDepth || out.length >= maxFiles) return out;
   let entries;
   try {
     entries = fs5.readdirSync(rootDir, { withFileTypes: true });
@@ -3593,11 +3667,15 @@ function collectXmlFiles(rootDir, depth = 0, out = []) {
     return out;
   }
   for (const entry of entries) {
-    if (out.length >= MAX_FILES_PER_SCAN) break;
+    if (out.length >= maxFiles) break;
+    if (entry.isSymbolicLink()) continue;
     const full = path5.resolve(rootDir, entry.name);
     if (!full.startsWith(rootDir + path5.sep)) continue;
     if (entry.isDirectory()) {
-      collectXmlFiles(full, depth + 1, out);
+      if (SKIP_SCAN_DIRS.has(entry.name.toLowerCase())) continue;
+      if (depth < maxDepth) {
+        collectXmlFiles(full, depth + 1, out, maxDepth, maxFiles);
+      }
     } else if (entry.isFile()) {
       const lower = entry.name.toLowerCase();
       if (lower.endsWith(".xml") || lower.endsWith(".ebir")) {
@@ -3607,6 +3685,15 @@ function collectXmlFiles(rootDir, depth = 0, out = []) {
   }
   return out;
 }
+function getReturnSubfolders(rootDir) {
+  return ["IAF_RDO_Copy", "saves"].map((sub) => path5.join(rootDir, sub)).filter((subPath) => {
+    try {
+      return fs5.existsSync(subPath) && fs5.statSync(subPath).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+}
 function detectEbirDirectories() {
   return getCandidateEbirDirectories().map((candidate) => {
     const resolved = path5.resolve(candidate.path);
@@ -3615,7 +3702,17 @@ function detectEbirDirectories() {
     try {
       if (fs5.existsSync(resolved) && fs5.statSync(resolved).isDirectory()) {
         exists = true;
-        xmlCount = collectXmlFiles(resolved).length;
+        const subCandidates = getReturnSubfolders(resolved);
+        if (subCandidates.length > 0) {
+          const unique = /* @__PURE__ */ new Set();
+          for (const sub of subCandidates) {
+            for (const f of collectXmlFiles(sub, 0, [], 2, 400)) unique.add(f);
+          }
+          for (const f of collectXmlFiles(resolved, 0, [], 0, 200)) unique.add(f);
+          xmlCount = unique.size;
+        } else {
+          xmlCount = collectXmlFiles(resolved, 0, [], 2, 400).length;
+        }
       }
     } catch {
       exists = false;
@@ -3664,20 +3761,16 @@ function scanDirectoryAndSync(directoryOverride, trigger = "manual") {
       message: `Directory not found: ${resolvedInput}`
     });
   }
-  const subCandidates = ["IAF_RDO_Copy", "saves"].map((sub) => path5.join(resolvedInput, sub)).filter((subPath) => {
-    try {
-      return fs5.existsSync(subPath) && fs5.statSync(subPath).isDirectory();
-    } catch {
-      return false;
-    }
-  });
+  const subCandidates = getReturnSubfolders(resolvedInput);
   const xmlSet = /* @__PURE__ */ new Set();
   if (subCandidates.length > 0) {
     for (const sub of subCandidates) {
       for (const f of collectXmlFiles(sub)) xmlSet.add(f);
     }
+    for (const f of collectXmlFiles(resolvedInput, 0, [], 0)) xmlSet.add(f);
+  } else {
+    for (const f of collectXmlFiles(resolvedInput)) xmlSet.add(f);
   }
-  for (const f of collectXmlFiles(resolvedInput)) xmlSet.add(f);
   const resolvedDir = resolvedInput;
   const xmlFiles = Array.from(xmlSet);
   const profileTin = normalizeTin(profile.tin);
@@ -4101,10 +4194,7 @@ function buildSyncResponse(scanLog) {
 }
 async function startServer() {
   const profile = getProfile();
-  if (profile.autoSyncEnabled && profile.ebirDirectory && fs7.existsSync(profile.ebirDirectory)) {
-    scanDirectoryAndSync(profile.ebirDirectory, "startup");
-  }
-  refreshDirectoryWatcher();
+  console.log(`[server] Local database ready: ${DB_PATH}`);
   const app = express();
   app.disable("x-powered-by");
   app.use(express.json({ limit: "20mb" }));
@@ -4829,6 +4919,18 @@ async function startServer() {
   }
   app.listen(PORT, HOST, () => {
     console.log(`RJSP BIR server listening on http://${HOST}:${PORT}`);
+    setTimeout(() => {
+      try {
+        const current = getProfile();
+        if (current.autoSyncEnabled && current.ebirDirectory && fs7.existsSync(current.ebirDirectory)) {
+          const log = scanDirectoryAndSync(current.ebirDirectory, "startup");
+          console.log(`[server] Startup auto-sync: ${log.message}`);
+        }
+        refreshDirectoryWatcher();
+      } catch (err) {
+        console.error("[server] Startup auto-sync error:", err);
+      }
+    }, 150);
   });
 }
 startServer().catch((err) => {

@@ -113,13 +113,9 @@ function buildSyncResponse(scanLog: ReturnType<typeof scanDirectoryAndSync>): Sy
 }
 
 async function startServer(): Promise<void> {
-  // Initialize SQLite database and scan real configured eBIRForms folder if present
+  // Initialize SQLite database immediately without blocking HTTP startup on disk scans
   const profile = getProfile();
-  if (profile.autoSyncEnabled && profile.ebirDirectory && fs.existsSync(profile.ebirDirectory)) {
-    scanDirectoryAndSync(profile.ebirDirectory, 'startup');
-  }
-
-  refreshDirectoryWatcher();
+  console.log(`[server] Local database ready: ${DB_PATH}`);
 
   const app = express();
   app.disable('x-powered-by');
@@ -946,6 +942,20 @@ async function startServer(): Promise<void> {
 
   app.listen(PORT, HOST, () => {
     console.log(`RJSP BIR server listening on http://${HOST}:${PORT}`);
+
+    // Run startup eBIRForms auto-sync and directory watcher after HTTP health endpoint is ready
+    setTimeout(() => {
+      try {
+        const current = getProfile();
+        if (current.autoSyncEnabled && current.ebirDirectory && fs.existsSync(current.ebirDirectory)) {
+          const log = scanDirectoryAndSync(current.ebirDirectory, 'startup');
+          console.log(`[server] Startup auto-sync: ${log.message}`);
+        }
+        refreshDirectoryWatcher();
+      } catch (err) {
+        console.error('[server] Startup auto-sync error:', err);
+      }
+    }, 150);
   });
 }
 

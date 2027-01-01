@@ -62,6 +62,17 @@ export default function App() {
 
   useEffect(() => {
     loadBootstrap();
+    const timer = window.setTimeout(() => {
+      api
+        .bootstrap()
+        .then((fresh) => {
+          setData((prev) => (prev ? fresh : prev));
+        })
+        .catch(() => {
+          // Non-blocking background refresh after startup sync
+        });
+    }, 1800);
+    return () => window.clearTimeout(timer);
   }, [loadBootstrap]);
 
   // Apply customizable accent theme on document root

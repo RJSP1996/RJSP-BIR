@@ -39,7 +39,8 @@ export function extractXmlTags(xmlContent: string): Map<string, string> {
     .replace(/<\?xml[\s\S]*?\?>/gi, '');
 
   // Match leaf elements (no nested "<" inside text value unless CDATA)
-  const leafPattern = /<([A-Za-z0-9_.:-]+)(?:\s[^>]*)?>\s*(?:<!\[CDATA\[([\s\S]*?)\]\]>|([^<]*))\s*<\/\1>/g;
+  // Avoid adjacent \s* + [^<]* + \s* which causes O(N^3) backtracking on unclosed tags
+  const leafPattern = /<([A-Za-z0-9_.:-]+)(?:\s[^>]*)?>(?:\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*|([^<]*))<\/\1>/g;
   let match: RegExpExecArray | null;
   while ((match = leafPattern.exec(sanitized)) !== null) {
     const rawName = match[1].includes(':') ? match[1].split(':').pop()! : match[1];
@@ -52,9 +53,9 @@ export function extractXmlTags(xmlContent: string): Map<string, string> {
   }
 
   // Also inspect root or element attributes (e.g. <Return formCode="1701Q" status="FILED">)
-  const attrTagPattern = /<([A-Za-z0-9_.:-]+)\s+([^>]+?)\/?\s*>/g;
+  const attrTagPattern = /<([A-Za-z0-9_.:-]+)\s+([^>]*?)>/g;
   while ((match = attrTagPattern.exec(sanitized)) !== null) {
-    const attrsStr = match[2];
+    const attrsStr = match[2].replace(/\/\s*$/, '');
     const attrPattern = /([A-Za-z0-9_:-]+)\s*=\s*"([^"]*)"/g;
     let attrMatch: RegExpExecArray | null;
     while ((attrMatch = attrPattern.exec(attrsStr)) !== null) {

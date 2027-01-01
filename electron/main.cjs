@@ -113,6 +113,25 @@ function configurePortableStoragePaths() {
     usedInstallDirStorage = false;
     storageFallbackReason = `Install directory is not writable: ${installDataDir}`;
     fs.mkdirSync(appDataRoot, { recursive: true });
+    // If a previous elevated launch wrote data into <install-dir>\data, copy it safely (read-only)
+    if (fs.existsSync(installDataDir)) {
+      migrateLegacyAppData(installDataDir, appDataRoot);
+      const installDb = path.join(installDataDir, 'rjsp-bir.sqlite');
+      const targetDb = path.join(appDataRoot, 'rjsp-bir.sqlite');
+      if (fs.existsSync(installDb) && !fs.existsSync(targetDb)) {
+        for (const suffix of ['', '-wal', '-shm']) {
+          const src = `${installDb}${suffix}`;
+          const dest = `${targetDb}${suffix}`;
+          if (fs.existsSync(src) && !fs.existsSync(dest)) {
+            try {
+              fs.copyFileSync(src, dest);
+            } catch {
+              // Non-fatal
+            }
+          }
+        }
+      }
+    }
   }
 
   fs.mkdirSync(browserDataDir, { recursive: true });
@@ -243,7 +262,7 @@ function buildStartupErrorDetails(fallbackMessage) {
   return lines.join('\n');
 }
 
-function waitForHealth(port, timeoutMs = 25000) {
+function waitForHealth(port, timeoutMs = 45000) {
   const start = Date.now();
   return new Promise((resolve, reject) => {
     const check = () => {
@@ -316,7 +335,7 @@ function startLocalBackend(port) {
   const spawnArgs = useBundled ? [bundledEntry] : ['--experimental-strip-types', tsEntry];
 
   appendServerLog(
-    `[launch] runtime=${process.execPath} entry=${useBundled ? bundledEntry : tsEntry} cwd=${appRoot} dataDir=${dataDir} installDirStorage=${usedInstallDirStorage}\n`
+    `[launch] runtime=${process.execPath} node=${process.versions.node} electron=${process.versions.electron || 'n/a'} entry=${useBundled ? bundledEntry : tsEntry} cwd=${appRoot} dataDir=${dataDir} installDirStorage=${usedInstallDirStorage}\n`
   );
   if (storageFallbackReason) {
     appendServerLog(`[storage-warning] ${storageFallbackReason}\n`);
@@ -330,6 +349,7 @@ function startLocalBackend(port) {
     RJSP_BIR_DATA_DIR: dataDir,
     ELECTRON_RUN_AS_NODE: '1',
   };
+  delete env.NODE_OPTIONS;
 
   serverProcess = spawn(process.execPath, spawnArgs, {
     cwd: appRoot,
@@ -523,13 +543,15 @@ async function createWindow() {
   await mainWindow.loadURL(`http://127.0.0.1:${serverPort}`);
 }
 
-app.whenReady().then(() => {
-  registerIpcHandlers();
-  createWindow().catch((err) => {
-    dialog.showErrorBox('RJSP BIR Launch Error', err.message || 'Failed to open RJSP BIR window.');
-    app.quit();
+if (gotLock) {
+  app.whenReady().then(() => {
+    registerIpcHandlers();
+    createWindow().catch((err) => {
+      dialog.showErrorBox('RJSP BIR Launch Error', err.message || 'Failed to open RJSP BIR window.');
+      app.quit();
+    });
   });
-});
+}
 
 app.on('before-quit', () => {
   if (serverProcess && !serverProcess.killed) {

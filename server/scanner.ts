@@ -19,6 +19,30 @@ import {
 const MAX_XML_BYTES = 5 * 1024 * 1024; // 5 MB safety limit per XML file
 const MAX_SCAN_DEPTH = 3;
 const MAX_FILES_PER_SCAN = 1500;
+const SKIP_SCAN_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'jre',
+  'java',
+  'bin',
+  'lib',
+  'help',
+  'docs',
+  'xslt',
+  'xsd',
+  'schema',
+  'schemas',
+  'fonts',
+  'images',
+  'img',
+  'css',
+  'js',
+  'classes',
+  'logs',
+  'temp',
+  'tmp',
+  'install',
+]);
 
 export function getCandidateEbirDirectories(): { path: string; label: string }[] {
   const home = os.homedir();
@@ -45,8 +69,14 @@ export function getCandidateEbirDirectories(): { path: string; label: string }[]
   return list;
 }
 
-function collectXmlFiles(rootDir: string, depth = 0, out: string[] = []): string[] {
-  if (depth > MAX_SCAN_DEPTH || out.length >= MAX_FILES_PER_SCAN) return out;
+function collectXmlFiles(
+  rootDir: string,
+  depth = 0,
+  out: string[] = [],
+  maxDepth = MAX_SCAN_DEPTH,
+  maxFiles = MAX_FILES_PER_SCAN
+): string[] {
+  if (depth > maxDepth || out.length >= maxFiles) return out;
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(rootDir, { withFileTypes: true });
@@ -55,12 +85,16 @@ function collectXmlFiles(rootDir: string, depth = 0, out: string[] = []): string
   }
 
   for (const entry of entries) {
-    if (out.length >= MAX_FILES_PER_SCAN) break;
+    if (out.length >= maxFiles) break;
+    if (entry.isSymbolicLink()) continue;
     const full = path.resolve(rootDir, entry.name);
     if (!full.startsWith(rootDir + path.sep)) continue;
 
     if (entry.isDirectory()) {
-      collectXmlFiles(full, depth + 1, out);
+      if (SKIP_SCAN_DIRS.has(entry.name.toLowerCase())) continue;
+      if (depth < maxDepth) {
+        collectXmlFiles(full, depth + 1, out, maxDepth, maxFiles);
+      }
     } else if (entry.isFile()) {
       const lower = entry.name.toLowerCase();
       if (lower.endsWith('.xml') || lower.endsWith('.ebir')) {
@@ -71,6 +105,18 @@ function collectXmlFiles(rootDir: string, depth = 0, out: string[] = []): string
   return out;
 }
 
+function getReturnSubfolders(rootDir: string): string[] {
+  return ['IAF_RDO_Copy', 'saves']
+    .map((sub) => path.join(rootDir, sub))
+    .filter((subPath) => {
+      try {
+        return fs.existsSync(subPath) && fs.statSync(subPath).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+}
+
 export function detectEbirDirectories(): DetectedDirectory[] {
   return getCandidateEbirDirectories().map((candidate) => {
     const resolved = path.resolve(candidate.path);
@@ -79,7 +125,17 @@ export function detectEbirDirectories(): DetectedDirectory[] {
     try {
       if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
         exists = true;
-        xmlCount = collectXmlFiles(resolved).length;
+        const subCandidates = getReturnSubfolders(resolved);
+        if (subCandidates.length > 0) {
+          const unique = new Set<string>();
+          for (const sub of subCandidates) {
+            for (const f of collectXmlFiles(sub, 0, [], 2, 400)) unique.add(f);
+          }
+          for (const f of collectXmlFiles(resolved, 0, [], 0, 200)) unique.add(f);
+          xmlCount = unique.size;
+        } else {
+          xmlCount = collectXmlFiles(resolved, 0, [], 2, 400).length;
+        }
       }
     } catch {
       exists = false;
@@ -136,23 +192,18 @@ export function scanDirectoryAndSync(
     });
   }
 
-  // If the user selected the eBIRForms program root, check IAF_RDO_Copy and saves automatically
-  const subCandidates = ['IAF_RDO_Copy', 'saves']
-    .map((sub) => path.join(resolvedInput, sub))
-    .filter((subPath) => {
-      try {
-        return fs.existsSync(subPath) && fs.statSync(subPath).isDirectory();
-      } catch {
-        return false;
-      }
-    });
+  // If the user selected the eBIRForms program root, scan IAF_RDO_Copy, saves, and top-level files
+  // without crawling unrelated installation/template subdirectories
+  const subCandidates = getReturnSubfolders(resolvedInput);
   const xmlSet = new Set<string>();
   if (subCandidates.length > 0) {
     for (const sub of subCandidates) {
       for (const f of collectXmlFiles(sub)) xmlSet.add(f);
     }
+    for (const f of collectXmlFiles(resolvedInput, 0, [], 0)) xmlSet.add(f);
+  } else {
+    for (const f of collectXmlFiles(resolvedInput)) xmlSet.add(f);
   }
-  for (const f of collectXmlFiles(resolvedInput)) xmlSet.add(f);
   const resolvedDir = resolvedInput;
   const xmlFiles = Array.from(xmlSet);
   const profileTin = normalizeTin(profile.tin);
