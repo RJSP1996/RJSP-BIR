@@ -8,12 +8,12 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build",
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist-server/server.mjs --external:express --external:vite --external:node:sqlite",
     "start": "node server.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist dist-server server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test shared/birForms.test.ts shared/ebirParser.test.ts src/lib/calculations.test.ts",
+    "test": "tsx --test shared/birForms.test.ts shared/ebirParser.test.ts src/lib/calculations.test.ts server/ebirCleanup.test.ts server/ebirProfileFormat.test.ts",
     "build:win:kit": "npm run build && python3 scripts/package-build-kit.py",
     "desktop:dist:win": "npm run build && electron-builder --win nsis --config electron-builder.yml"
   },

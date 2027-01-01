@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import {
   computeAnnualComplianceCalendar,
   computeUpcomingObligations,
+  formatEbirTaxpayerName,
   formatPhp,
   formatTin,
   getNextDueCandidate,
+  normalizeEbirIndividualName,
   normalizeFormCode,
   normalizeTin,
+  parseEbirTaxpayerName,
   RDO_PRESETS,
 } from './birForms';
 import type { FiledReturn } from './types';
@@ -41,6 +44,24 @@ test('normalizeTin and formatTin produce consistent BIR formatting', () => {
   assert.equal(normalizeTin('123-456-789-00000'), '123456789');
   assert.equal(formatTin('123456789', '0'), '123-456-789-00000');
   assert.equal(formatTin(''), 'Not set');
+});
+
+test('eBIRForms taxpayer name helpers enforce Last Name, First Name, Middle Name format', () => {
+  assert.equal(
+    formatEbirTaxpayerName({ lastName: 'Reyes', firstName: 'Ana', middleName: 'Lopez' }),
+    'Reyes, Ana, Lopez'
+  );
+  assert.equal(
+    formatEbirTaxpayerName({ lastName: 'Reyes', firstName: 'Ana', middleName: '' }),
+    'Reyes, Ana'
+  );
+  assert.deepEqual(parseEbirTaxpayerName('Reyes, Ana, Lopez'), {
+    lastName: 'Reyes',
+    firstName: 'Ana',
+    middleName: 'Lopez',
+  });
+  assert.equal(normalizeEbirIndividualName('  Reyes ,  Ana ,  Lopez  '), 'Reyes, Ana, Lopez');
+  assert.equal(normalizeEbirIndividualName('Acme Corp.'), 'Acme Corp.');
 });
 
 test('getNextDueCandidate computes accurate quarterly and annual due dates', () => {

@@ -79,15 +79,24 @@ export function readAttachmentBuffer(storageName: string): Buffer | null {
   return fs.readFileSync(target);
 }
 
-export function deleteAttachmentFile(storageName: string): void {
+export function attachmentFileExists(storageName: string): boolean {
+  const dir = getAttachmentsDir();
+  const safeBase = path.basename(storageName);
+  const target = path.resolve(dir, safeBase);
+  return target.startsWith(dir + path.sep) && fs.existsSync(target);
+}
+
+export function deleteAttachmentFile(storageName: string): boolean {
   const dir = getAttachmentsDir();
   const safeBase = path.basename(storageName);
   const target = path.resolve(dir, safeBase);
   if (target.startsWith(dir + path.sep) && fs.existsSync(target)) {
     try {
       fs.unlinkSync(target);
+      return true;
     } catch {
-      // Ignore file removal error
+      return false;
     }
   }
+  return false;
 }

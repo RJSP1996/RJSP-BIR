@@ -4,14 +4,17 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { Check, FolderOpen, Save } from 'lucide-react';
+import { Check, FolderOpen, Save, Trash2 } from 'lucide-react';
 import {
   BIR_FORMS_CATALOG,
   formatDateReadable,
+  formatEbirTaxpayerName,
   getNextDueCandidate,
+  parseEbirTaxpayerName,
   RDO_PRESETS,
 } from '../../shared/birForms';
 import type {
+  BootstrapPayload,
   ScanLogEntry,
   TaxpayerClassification,
   TaxpayerProfile,
@@ -19,10 +22,13 @@ import type {
   VatStatus,
 } from '../../shared/types';
 import { getDesktopBridge } from '../lib/api';
+import { EbirProfileFormatCard } from './EbirProfileFormatCard';
 
 interface ProfileViewProps {
   profile: TaxpayerProfile;
   onSaveProfile: (patch: Partial<TaxpayerProfile>) => Promise<{ scanLog: ScanLogEntry | null }>;
+  onRequestDeleteProfile: (id: number, name: string) => void;
+  onProfilesImported: (bootstrap: BootstrapPayload, summary: string) => void;
 }
 
 const CLASSIFICATIONS: TaxpayerClassification[] = [
@@ -47,15 +53,23 @@ const VAT_OPTIONS: VatStatus[] = [
   'VAT-Registered',
 ];
 
-export function ProfileView({ profile, onSaveProfile }: ProfileViewProps) {
+export function ProfileView({
+  profile,
+  onSaveProfile,
+  onRequestDeleteProfile,
+  onProfilesImported,
+}: ProfileViewProps) {
   const [form, setForm] = useState<TaxpayerProfile>(profile);
+  const [nameParts, setNameParts] = useState(() => parseEbirTaxpayerName(profile.fullName));
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const bridge = getDesktopBridge();
+  const isIndividual = !form.classification.startsWith('Non-Individual');
 
   useEffect(() => {
     setForm(profile);
+    setNameParts(parseEbirTaxpayerName(profile.fullName));
   }, [profile]);
 
   useEffect(() => {
@@ -67,6 +81,16 @@ export function ProfileView({ profile, onSaveProfile }: ProfileViewProps) {
 
   const setField = <K extends keyof TaxpayerProfile>(key: K, value: TaxpayerProfile[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
+    setFeedback(null);
+  };
+
+  const setNamePart = (key: 'lastName' | 'firstName' | 'middleName', value: string) => {
+    setNameParts((prev) => {
+      const next = { ...prev, [key]: value };
+      const formatted = formatEbirTaxpayerName(next);
+      setForm((curr) => ({ ...curr, fullName: formatted }));
+      return next;
+    });
     setFeedback(null);
   };
 
@@ -115,15 +139,27 @@ export function ProfileView({ profile, onSaveProfile }: ProfileViewProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.fullName.trim()) {
-      setFeedback({ kind: 'error', text: 'Registered full name is required.' });
+    const payload: TaxpayerProfile = isIndividual
+      ? { ...form, fullName: formatEbirTaxpayerName(nameParts) }
+      : { ...form, fullName: form.fullName.trim() };
+
+    if (isIndividual) {
+      if (!nameParts.lastName.trim() || !nameParts.firstName.trim()) {
+        setFeedback({
+          kind: 'error',
+          text: 'Last Name and First Name are required (eBIRForms format: Last Name, First Name, Middle Name).',
+        });
+        return;
+      }
+    } else if (!payload.fullName) {
+      setFeedback({ kind: 'error', text: 'Registered entity name is required.' });
       return;
     }
 
     setSaving(true);
     setFeedback(null);
     try {
-      const result = await onSaveProfile(form);
+      const result = await onSaveProfile(payload);
       const syncMsg = result.scanLog
         ? ` Auto-sync: ${result.scanLog.message}`
         : '';
@@ -187,20 +223,74 @@ export function ProfileView({ profile, onSaveProfile }: ProfileViewProps) {
           BIR Registration Details
         </h2>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          <div className="md:col-span-2 lg:col-span-2">
-            <label htmlFor="profile-fullName" className={labelClass}>
-              Registered Full Name / Entity Name
-            </label>
-            <input
-              id="profile-fullName"
-              type="text"
-              required
-              value={form.fullName}
-              onChange={(e) => setField('fullName', e.target.value)}
-              className={inputClass}
-              placeholder="Enter registered full name or entity name"
-            />
-          </div>
+          {isIndividual ? (
+            <div className="md:col-span-2 lg:col-span-3 space-y-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label htmlFor="profile-lastName" className={labelClass}>
+                    Last Name
+                  </label>
+                  <input
+                    id="profile-lastName"
+                    type="text"
+                    required
+                    value={nameParts.lastName}
+                    onChange={(e) => setNamePart('lastName', e.target.value)}
+                    className={inputClass}
+                    placeholder="Last Name"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="profile-firstName" className={labelClass}>
+                    First Name
+                  </label>
+                  <input
+                    id="profile-firstName"
+                    type="text"
+                    required
+                    value={nameParts.firstName}
+                    onChange={(e) => setNamePart('firstName', e.target.value)}
+                    className={inputClass}
+                    placeholder="First Name"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="profile-middleName" className={labelClass}>
+                    Middle Name <span className="text-[var(--text-muted)]">(optional)</span>
+                  </label>
+                  <input
+                    id="profile-middleName"
+                    type="text"
+                    value={nameParts.middleName}
+                    onChange={(e) => setNamePart('middleName', e.target.value)}
+                    className={inputClass}
+                    placeholder="Middle Name"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                eBIRForms format:{' '}
+                <span className="font-mono-num text-[var(--text-secondary)]">
+                  {formatEbirTaxpayerName(nameParts) || 'Last Name, First Name, Middle Name'}
+                </span>
+              </p>
+            </div>
+          ) : (
+            <div className="md:col-span-2 lg:col-span-2">
+              <label htmlFor="profile-fullName" className={labelClass}>
+                Registered Entity Name
+              </label>
+              <input
+                id="profile-fullName"
+                type="text"
+                required
+                value={form.fullName}
+                onChange={(e) => setField('fullName', e.target.value)}
+                className={inputClass}
+                placeholder="Enter registered corporation or partnership name"
+              />
+            </div>
+          )}
 
           <div>
             <label htmlFor="profile-tradeName" className={labelClass}>
@@ -618,6 +708,35 @@ export function ProfileView({ profile, onSaveProfile }: ProfileViewProps) {
               </span>
             </label>
           </div>
+
+          <EbirProfileFormatCard
+            ebirDirectory={form.ebirDirectory}
+            onProfilesImported={onProfilesImported}
+            onFeedback={(kind, text) => setFeedback({ kind, text })}
+          />
+        </div>
+      </section>
+
+      {/* Delete Profile & Related eBIRForms Files */}
+      <section className="rounded-lg border border-red-500/30 bg-[var(--bg-surface)] p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="font-display text-base font-semibold text-red-300">
+              Delete Taxpayer Profile
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+              Permanently remove this profile, its recorded returns, attachments, savings entries, and matching eBIRForms profile entries or XML files on disk. You will review the exact files before deletion.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="profile-delete-btn"
+            onClick={() => onRequestDeleteProfile(profile.id, profile.fullName)}
+            className="btn-tactile flex items-center justify-center gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/20 whitespace-nowrap shrink-0"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Delete Profile
+          </button>
         </div>
       </section>
     </form>

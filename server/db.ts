@@ -7,13 +7,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { computeUpcomingObligations, formatTin, normalizeFormCode } from '../shared/birForms.ts';
+import {
+  computeAnnualComplianceCalendar,
+  computeUpcomingObligations,
+  formatTin,
+  normalizeEbirIndividualName,
+  normalizeFormCode,
+  normalizeTin,
+} from '../shared/birForms.ts';
 import type {
   AccentTheme,
   AppSettings,
   FiledReturn,
   FilingObligation,
+  ProfileComplianceOverview,
+  ProfileDeletePreview,
+  ProfileDeleteResult,
   ProfileSummary,
+  ProfileUnfiledForm,
   ReturnAttachment,
   SavingsEntry,
   SavingsTarget,
@@ -23,7 +34,8 @@ import type {
   TaxRegime,
   VatStatus,
 } from '../shared/types.ts';
-import { deleteAttachmentFile } from './attachments.ts';
+import { attachmentFileExists, deleteAttachmentFile } from './attachments.ts';
+import { executeEbirCleanup, findMatchingEbirFiles } from './ebirCleanup.ts';
 
 const DEFAULT_DATA_DIR = process.env.RJSP_BIR_DATA_DIR
   ? path.resolve(process.env.RJSP_BIR_DATA_DIR)
@@ -99,7 +111,9 @@ function createBlankProfileRow(db: DatabaseSync, partial?: Partial<TaxpayerProfi
       )
     `)
     .run(
-      (partial?.fullName ?? '').trim(),
+      String(partial?.classification ?? 'Individual - Self-Employed / Professional').startsWith('Non-Individual')
+        ? (partial?.fullName ?? '').trim()
+        : normalizeEbirIndividualName(partial?.fullName ?? ''),
       (partial?.tradeName ?? '').trim(),
       tin,
       branchCode,
@@ -402,7 +416,6 @@ function initializeSchema(db: DatabaseSync): void {
     } else {
       const newId = createBlankProfileRow(db);
       setMeta('active_profile_id', String(newId), db);
-      setMeta('using_sample_data', '0', db);
       setMeta('initialized_at', new Date().toISOString(), db);
     }
   }
@@ -599,29 +612,172 @@ export function createProfile(partial?: Partial<TaxpayerProfile>): TaxpayerProfi
   return getProfile(id);
 }
 
-export function deleteProfile(id: number): boolean {
+function getOtherProfileTins(db: DatabaseSync, excludeProfileId: number): Set<string> {
+  const rows = db
+    .prepare('SELECT tin FROM profiles WHERE id != ?')
+    .all(excludeProfileId) as { tin: string }[];
+  const set = new Set<string>();
+  for (const r of rows) {
+    const tin9 = normalizeTin(String(r.tin ?? ''));
+    if (tin9.length === 9) set.add(tin9);
+  }
+  return set;
+}
+
+export function getProfileDeletePreview(
+  id: number,
+  candidateDirectories: string[] = []
+): ProfileDeletePreview | null {
   const db = getDb();
-  const existing = db.prepare('SELECT id FROM profiles WHERE id = ?').get(id) as
-    | { id: number }
+  const row = db.prepare('SELECT * FROM profiles WHERE id = ?').get(id) as
+    | Record<string, unknown>
     | undefined;
-  if (!existing) return false;
+  if (!row) return null;
+
+  const profile = mapProfileRow(row);
+  const totalProfiles = Number(
+    (db.prepare('SELECT COUNT(*) as cnt FROM profiles').get() as { cnt: number }).cnt
+  );
+
+  const filedCountRow = db
+    .prepare('SELECT COUNT(*) as cnt FROM filed_returns WHERE profile_id = ?')
+    .get(id) as { cnt: number };
+  const savingsCountRow = db
+    .prepare('SELECT COUNT(*) as cnt FROM savings_entries WHERE profile_id = ?')
+    .get(id) as { cnt: number };
+  const targetsCountRow = db
+    .prepare('SELECT COUNT(*) as cnt FROM savings_targets WHERE profile_id = ?')
+    .get(id) as { cnt: number };
+  const logsCountRow = db
+    .prepare('SELECT COUNT(*) as cnt FROM scan_logs WHERE profile_id = ?')
+    .get(id) as { cnt: number };
+
+  const attachmentRows = db
+    .prepare('SELECT id, filename, size_bytes, storage_name FROM return_attachments WHERE profile_id = ?')
+    .all(id) as { id: string; filename: string; size_bytes: number; storage_name: string }[];
+
+  const sourcePathRows = db
+    .prepare('SELECT source_path FROM filed_returns WHERE profile_id = ?')
+    .all(id) as { source_path: string }[];
+
+  const protectedTins = getOtherProfileTins(db, id);
+  const matched = findMatchingEbirFiles({
+    tin: profile.tin,
+    ebirDirectory: profile.ebirDirectory,
+    candidateDirectories,
+    recordedSourcePaths: sourcePathRows.map((r) => String(r.source_path ?? '')),
+    protectedTins,
+  });
+
+  const tin9 = normalizeTin(profile.tin);
+  const hasValidTin = tin9.length === 9;
+
+  let note: string | undefined;
+  if (!hasValidTin) {
+    note =
+      'No 9-digit TIN is saved for this profile. Only exact recorded return file paths (if present on disk) will be matched; eBIRForms folders will not be scanned by TIN.';
+  } else if (!matched.ebirDirectoryExists) {
+    note =
+      'No eBIRForms directory was found on this machine, so no external eBIRForms profile or XML files can be removed here.';
+  } else if (matched.files.length === 0) {
+    note =
+      'eBIRForms directory was scanned, and no profile entries or XML files matched this taxpayer TIN.';
+  }
+
+  return {
+    profileId: profile.id,
+    fullName: profile.fullName,
+    tradeName: profile.tradeName,
+    tin: profile.tin,
+    branchCode: profile.branchCode,
+    ebirDirectory: profile.ebirDirectory,
+    ebirDirectoryExists: matched.ebirDirectoryExists,
+    isLastProfile: totalProfiles <= 1,
+    hasValidTin,
+    dbCounts: {
+      filedReturns: Number(filedCountRow.cnt),
+      attachments: attachmentRows.length,
+      savingsEntries: Number(savingsCountRow.cnt),
+      savingsTargets: Number(targetsCountRow.cnt),
+      scanLogs: Number(logsCountRow.cnt),
+    },
+    attachmentFiles: attachmentRows.map((a) => ({
+      id: String(a.id),
+      filename: String(a.filename),
+      sizeBytes: Number(a.size_bytes),
+      existsOnDisk: attachmentFileExists(String(a.storage_name)),
+    })),
+    ebirFiles: matched.files,
+    skippedProtectedCount: matched.skippedProtectedCount,
+    note,
+  };
+}
+
+export function deleteProfile(
+  id: number,
+  options: { deleteEbirFiles?: boolean; candidateDirectories?: string[] } = {}
+): ProfileDeleteResult | null {
+  const db = getDb();
+  const existingRow = db.prepare('SELECT * FROM profiles WHERE id = ?').get(id) as
+    | Record<string, unknown>
+    | undefined;
+  if (!existingRow) return null;
+
+  const profile = mapProfileRow(existingRow);
+
+  // Discover real eBIRForms files BEFORE removing SQLite rows (while source_path records still exist)
+  const sourcePathRows = db
+    .prepare('SELECT source_path FROM filed_returns WHERE profile_id = ?')
+    .all(id) as { source_path: string }[];
+  const protectedTins = getOtherProfileTins(db, id);
+
+  const matched = findMatchingEbirFiles({
+    tin: profile.tin,
+    ebirDirectory: profile.ebirDirectory,
+    candidateDirectories: options.candidateDirectories ?? [],
+    recordedSourcePaths: sourcePathRows.map((r) => String(r.source_path ?? '')),
+    protectedTins,
+  });
 
   // Delete attachment files on disk for this profile
   const attachments = db
     .prepare('SELECT storage_name FROM return_attachments WHERE profile_id = ?')
     .all(id) as { storage_name: string }[];
+  let attachmentsDeleted = 0;
+  const failedPaths: { path: string; error: string }[] = [];
   for (const att of attachments) {
-    deleteAttachmentFile(att.storage_name);
+    if (attachmentFileExists(att.storage_name)) {
+      const ok = deleteAttachmentFile(att.storage_name);
+      if (ok) attachmentsDeleted++;
+      else failedPaths.push({ path: att.storage_name, error: 'Failed to delete attachment file.' });
+    }
   }
 
-  db.prepare('DELETE FROM return_attachments WHERE profile_id = ?').run(id);
-  db.prepare('DELETE FROM filed_returns WHERE profile_id = ?').run(id);
-  db.prepare('DELETE FROM savings_entries WHERE profile_id = ?').run(id);
-  db.prepare('DELETE FROM savings_targets WHERE profile_id = ?').run(id);
-  db.prepare('DELETE FROM scan_logs WHERE profile_id = ?').run(id);
+  // Real SQLite deletions with exact counts
+  const attDelRes = db.prepare('DELETE FROM return_attachments WHERE profile_id = ?').run(id);
+  const retDelRes = db.prepare('DELETE FROM filed_returns WHERE profile_id = ?').run(id);
+  const savDelRes = db.prepare('DELETE FROM savings_entries WHERE profile_id = ?').run(id);
+  const tgtDelRes = db.prepare('DELETE FROM savings_targets WHERE profile_id = ?').run(id);
+  const logDelRes = db.prepare('DELETE FROM scan_logs WHERE profile_id = ?').run(id);
   db.prepare('DELETE FROM profiles WHERE id = ?').run(id);
 
-  // Ensure at least one clean blank profile always remains
+  // Real eBIRForms file / shared-profile entry deletions when requested
+  let ebirFilesDeleted = 0;
+  let ebirEntriesRemoved = 0;
+  const deletedPaths: string[] = [];
+  const updatedPaths: string[] = [];
+
+  if (options.deleteEbirFiles && matched.files.length > 0) {
+    const cleanup = executeEbirCleanup(matched.files, profile.tin);
+    ebirFilesDeleted = cleanup.ebirFilesDeleted;
+    ebirEntriesRemoved = cleanup.ebirEntriesRemoved;
+    deletedPaths.push(...cleanup.deletedPaths);
+    updatedPaths.push(...cleanup.updatedPaths);
+    failedPaths.push(...cleanup.failedPaths);
+  }
+
+  // Ensure at least one clean blank profile always remains for the app shell
+  let isResetToBlank = false;
   const remaining = db.prepare('SELECT id FROM profiles ORDER BY id ASC LIMIT 1').get() as
     | { id: number }
     | undefined;
@@ -630,8 +786,28 @@ export function deleteProfile(id: number): boolean {
   } else {
     const newId = createBlankProfileRow(db);
     setMeta('active_profile_id', String(newId), db);
+    isResetToBlank = true;
   }
-  return true;
+
+  return {
+    deletedProfileId: id,
+    deletedProfileName: profile.fullName || 'Untitled Profile',
+    dbDeleted: {
+      filedReturns: Number(retDelRes.changes),
+      attachments: Number(attDelRes.changes),
+      savingsEntries: Number(savDelRes.changes),
+      savingsTargets: Number(tgtDelRes.changes),
+      scanLogs: Number(logDelRes.changes),
+    },
+    attachmentsDeleted,
+    ebirFilesDeleted,
+    ebirEntriesRemoved,
+    deletedPaths,
+    updatedPaths,
+    failedPaths,
+    ebirDirectoryExists: matched.ebirDirectoryExists,
+    isResetToBlank,
+  };
 }
 
 export function updateProfile(patch: Partial<TaxpayerProfile>, profileId?: number): TaxpayerProfile {
@@ -666,7 +842,9 @@ export function updateProfile(patch: Partial<TaxpayerProfile>, profileId?: numbe
       ebir_directory = ?, auto_sync_enabled = ?, match_tin_on_sync = ?, updated_at = ?
     WHERE id = ?
   `).run(
-    merged.fullName.trim(),
+    merged.classification.startsWith('Non-Individual')
+      ? merged.fullName.trim()
+      : normalizeEbirIndividualName(merged.fullName),
     merged.tradeName.trim(),
     merged.tin.trim(),
     merged.branchCode.trim(),
@@ -1184,6 +1362,109 @@ export function getObligationsForCurrentState(profileId?: number): FilingObligat
   return computeUpcomingObligations(profile.requiredForms, returns);
 }
 
+export function listProfileComplianceOverviews(
+  referenceDate: Date = new Date()
+): ProfileComplianceOverview[] {
+  const db = getDb();
+  const rows = db.prepare('SELECT * FROM profiles ORDER BY id ASC').all() as Record<
+    string,
+    unknown
+  >[];
+  const currentYear = referenceDate.getFullYear();
+
+  return rows.map((row) => {
+    const profile = mapProfileRow(row);
+    const returns = listFiledReturns(profile.id);
+    const totalTaxPaid = returns.reduce((sum, r) => sum + (Number(r.amountPaid) || 0), 0);
+
+    const annualDeadlines = computeAnnualComplianceCalendar(
+      profile.requiredForms,
+      returns,
+      currentYear,
+      referenceDate
+    );
+
+    const unfiledActionable: ProfileUnfiledForm[] = annualDeadlines
+      .filter((d) => d.status === 'overdue' || d.status === 'due-soon')
+      .map((d) => ({
+        id: d.id,
+        formCode: d.formCode,
+        title: d.title,
+        frequency: d.frequency,
+        periodLabel: d.periodLabel,
+        dueDate: d.dueDate,
+        daysUntilDue: d.daysUntilDue,
+        status: d.status === 'overdue' ? 'overdue' : 'due-soon',
+      }));
+
+    // Also include the next upcoming unfiled obligation per form for visibility when nothing is overdue/due-soon
+    const upcoming = computeUpcomingObligations(profile.requiredForms, returns, referenceDate);
+    const seenKeys = new Set(unfiledActionable.map((u) => `${u.formCode}|${u.periodLabel}`));
+    const upcomingExtra: ProfileUnfiledForm[] = upcoming
+      .filter(
+        (o) =>
+          o.status === 'upcoming' &&
+          Boolean(o.dueDate) &&
+          !seenKeys.has(`${o.formCode}|${o.periodLabel}`)
+      )
+      .map((o) => ({
+        id: `${o.formCode}-${o.dueDate}`,
+        formCode: o.formCode,
+        title: o.title,
+        frequency: o.frequency,
+        periodLabel: o.periodLabel,
+        dueDate: o.dueDate,
+        daysUntilDue: o.daysUntilDue,
+        status: 'upcoming' as const,
+      }));
+
+    const overdueCount = unfiledActionable.filter((u) => u.status === 'overdue').length;
+    const dueSoonCount = unfiledActionable.filter((u) => u.status === 'due-soon').length;
+
+    const statusRank: Record<ProfileUnfiledForm['status'], number> = {
+      overdue: 0,
+      'due-soon': 1,
+      upcoming: 2,
+    };
+
+    const unfiledForms = [...unfiledActionable, ...upcomingExtra].sort(
+      (a, b) => statusRank[a.status] - statusRank[b.status] || a.dueDate.localeCompare(b.dueDate)
+    );
+
+    let complianceStatus: ProfileComplianceOverview['complianceStatus'] = 'up-to-date';
+    if (profile.requiredForms.length === 0) {
+      complianceStatus = 'no-forms';
+    } else if (overdueCount > 0) {
+      complianceStatus = 'overdue';
+    } else if (dueSoonCount > 0) {
+      complianceStatus = 'due-soon';
+    }
+
+    const nextDueDate = unfiledForms.length > 0 ? unfiledForms[0].dueDate : null;
+
+    return {
+      id: profile.id,
+      fullName: profile.fullName,
+      tradeName: profile.tradeName,
+      tin: profile.tin,
+      branchCode: profile.branchCode,
+      rdoCode: profile.rdoCode,
+      rdoName: profile.rdoName,
+      classification: profile.classification,
+      taxRegime: profile.taxRegime,
+      requiredFormsCount: profile.requiredForms.length,
+      filedReturnsCount: returns.length,
+      totalTaxPaid,
+      overdueCount,
+      dueSoonCount,
+      unfiledForms,
+      nextDueDate,
+      complianceStatus,
+      updatedAt: profile.updatedAt,
+    };
+  });
+}
+
 export function clearTransactionalData(profileId?: number): void {
   const db = getDb();
   const id = profileId ?? getActiveProfileId(db);
@@ -1198,7 +1479,6 @@ export function clearTransactionalData(profileId?: number): void {
   db.prepare('DELETE FROM savings_entries WHERE profile_id = ?').run(id);
   db.prepare('DELETE FROM savings_targets WHERE profile_id = ?').run(id);
   db.prepare('DELETE FROM scan_logs WHERE profile_id = ?').run(id);
-  setMeta('using_sample_data', '0');
 }
 
 export function resetProfileAndData(): void {
@@ -1477,7 +1757,6 @@ export function importFullBackup(payload: unknown): {
 
     const targetActive = resolvePid(obj.activeProfileId);
     setMeta('active_profile_id', String(targetActive), db);
-    setMeta('using_sample_data', '0', db);
 
     db.exec('COMMIT;');
     for (const att of oldAtts) {

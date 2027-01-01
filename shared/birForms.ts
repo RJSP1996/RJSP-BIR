@@ -198,6 +198,67 @@ export function formatTin(tin: string, branchCode?: string): string {
   return formattedBase;
 }
 
+export interface EbirTaxpayerNameParts {
+  lastName: string;
+  firstName: string;
+  middleName: string;
+}
+
+/**
+ * Formats an individual taxpayer name following the eBIRForms standard:
+ * "Last Name, First Name, Middle Name" (omitting middle name if blank).
+ */
+export function formatEbirTaxpayerName(parts: {
+  lastName?: string;
+  firstName?: string;
+  middleName?: string;
+}): string {
+  const last = String(parts.lastName ?? '').trim().replace(/\s+/g, ' ');
+  const first = String(parts.firstName ?? '').trim().replace(/\s+/g, ' ');
+  const middle = String(parts.middleName ?? '').trim().replace(/\s+/g, ' ');
+  return [last, first, middle].filter(Boolean).join(', ');
+}
+
+/**
+ * Parses an eBIRForms taxpayer name ("Last Name, First Name, Middle Name") into parts.
+ * If no comma is present, preserves the value in lastName only when empty otherwise
+ * splits cautiously so the user can review/adjust before saving.
+ */
+export function parseEbirTaxpayerName(fullName: string): EbirTaxpayerNameParts {
+  const cleaned = String(fullName ?? '').trim();
+  if (!cleaned) {
+    return { lastName: '', firstName: '', middleName: '' };
+  }
+  if (cleaned.includes(',')) {
+    const segments = cleaned.split(',').map((s) => s.trim().replace(/\s+/g, ' '));
+    return {
+      lastName: segments[0] ?? '',
+      firstName: segments[1] ?? '',
+      middleName: segments.slice(2).filter(Boolean).join(' '),
+    };
+  }
+  return {
+    lastName: cleaned,
+    firstName: '',
+    middleName: '',
+  };
+}
+
+/**
+ * Normalizes comma spacing for "Last Name, First Name, Middle Name" strings
+ * while leaving non-comma entity names untouched.
+ */
+export function normalizeEbirIndividualName(rawName: string): string {
+  const trimmed = String(rawName ?? '').trim();
+  if (!trimmed) return '';
+  if (!trimmed.includes(',')) return trimmed.replace(/\s+/g, ' ');
+  return trimmed
+    .split(',')
+    .map((s) => s.trim().replace(/\s+/g, ' '))
+    .filter(Boolean)
+    .join(', ');
+}
+
 function toIsoDate(year: number, month1Based: number, day: number): string {
   const dt = new Date(Date.UTC(year, month1Based - 1, day));
   const y = dt.getUTCFullYear();

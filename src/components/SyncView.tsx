@@ -31,7 +31,6 @@ const TRIGGER_LABELS: Record<ScanLogEntry['trigger'], string> = {
   profile_update: 'Profile Auto-Sync',
   auto_watch: 'Folder Watcher',
   upload: 'XML Upload',
-  sample_seed: 'Sample Load',
 };
 
 export function SyncView({
@@ -373,7 +372,7 @@ export function SyncView({
                       })}
                     </td>
                     <td className="px-4 py-3 text-[var(--text-primary)] whitespace-nowrap">
-                      {TRIGGER_LABELS[log.trigger]}
+                      {TRIGGER_LABELS[log.trigger] ?? log.trigger}
                     </td>
                     <td className="font-mono-num px-4 py-3 text-right text-[var(--text-secondary)]">
                       {log.totalFilesFound}

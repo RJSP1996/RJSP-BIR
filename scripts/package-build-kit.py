@@ -33,6 +33,7 @@ INCLUDE_FILES = [
 INCLUDE_DIRS = [
     "build",
     "dist",
+    "dist-server",
     "electron",
     "public",
     "scripts",
@@ -105,6 +106,20 @@ def build_zip() -> None:
                     else:
                         zf.write(fpath, arcname=arcname)
                     bundled_files.append(rel)
+
+        # Guarantee Windows installer icons exist inside build/ even when build/ is gitignored
+        if "build/icon.ico" not in bundled_files:
+            fallback_ico = ROOT / "public" / "favicon.ico"
+            if fallback_ico.is_file():
+                zf.write(fallback_ico, arcname=f"{ARCHIVE_PREFIX}/build/icon.ico")
+                bundled_files.append("build/icon.ico")
+        for png in ("icon-32.png", "icon-128.png", "icon-256.png"):
+            rel_icon = f"build/icons/{png}"
+            if rel_icon not in bundled_files:
+                fallback_png = ROOT / "public" / png
+                if fallback_png.is_file():
+                    zf.write(fallback_png, arcname=f"{ARCHIVE_PREFIX}/{rel_icon}")
+                    bundled_files.append(rel_icon)
 
         manifest_lines = [
             "RJSP BIR — Windows Build Kit Manifest",

@@ -17,7 +17,9 @@ import {
   getAvailableTaxYears,
 } from './lib/calculations';
 import { CalendarView } from './components/CalendarView';
+import { DeleteProfileDialog } from './components/DeleteProfileDialog';
 import { OverviewView } from './components/OverviewView';
+import { ProfilesView } from './components/ProfilesView';
 import { ProfileView } from './components/ProfileView';
 import { ReportsView } from './components/ReportsView';
 import { ReturnsView } from './components/ReturnsView';
@@ -36,6 +38,7 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [isDownloadingKit, setIsDownloadingKit] = useState(false);
   const [toast, setToast] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: number; name: string } | null>(null);
   const isWebPreview = useMemo(() => !getDesktopBridge(), []);
 
   const showToast = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
@@ -71,6 +74,17 @@ export default function App() {
     }
   }, [data?.settings.accentTheme]);
 
+  const refreshProfileOverviews = useCallback(async () => {
+    try {
+      const res = await api.getProfilesOverview();
+      setData((prev) =>
+        prev ? { ...prev, profileOverviews: res.profileOverviews } : prev
+      );
+    } catch {
+      // Non-blocking refresh
+    }
+  }, []);
+
   const handleSaveProfile = useCallback(
     async (patch: Partial<TaxpayerProfile>) => {
       const res = await api.updateProfile(patch);
@@ -88,6 +102,7 @@ export default function App() {
             }
           : prev
       );
+      void refreshProfileOverviews();
       if (res.scanLog) {
         showToast(`Profile saved · ${res.scanLog.message}`);
       } else {
@@ -95,7 +110,7 @@ export default function App() {
       }
       return { scanLog: res.scanLog };
     },
-    [showToast]
+    [refreshProfileOverviews, showToast]
   );
 
   const handleSwitchProfile = useCallback(
@@ -107,6 +122,18 @@ export default function App() {
     [showToast]
   );
 
+  const handleSwitchAndNavigate = useCallback(
+    async (id: number, tab: NavTab) => {
+      if (data && id !== data.activeProfileId) {
+        const next = await api.activateProfile(id);
+        setData(next);
+        showToast(`Switched to ${next.profile.fullName || 'Untitled Profile'}.`);
+      }
+      setActiveTab(tab);
+    },
+    [data, showToast]
+  );
+
   const handleCreateProfile = useCallback(
     async (name: string) => {
       const next = await api.createProfile(name ? { fullName: name } : {});
@@ -116,11 +143,37 @@ export default function App() {
     [showToast]
   );
 
-  const handleDeleteProfile = useCallback(
-    async (id: number) => {
-      const next = await api.deleteProfile(id);
-      setData(next);
-      showToast('Taxpayer profile deleted.');
+  const handleRequestDeleteProfile = useCallback((id: number, name: string) => {
+    setDeleteTarget({ id, name });
+  }, []);
+
+  const handleConfirmDeleteProfile = useCallback(
+    async (id: number, deleteEbirFiles: boolean) => {
+      const { deleteResult, bootstrap } = await api.deleteProfile(id, { deleteEbirFiles });
+      setData(bootstrap);
+      setDeleteTarget(null);
+
+      const parts: string[] = [];
+      parts.push(`${deleteResult.dbDeleted.filedReturns} return(s)`);
+      if (deleteResult.attachmentsDeleted > 0) {
+        parts.push(`${deleteResult.attachmentsDeleted} attachment(s)`);
+      }
+      if (deleteResult.ebirFilesDeleted > 0) {
+        parts.push(`${deleteResult.ebirFilesDeleted} eBIRForms file(s)`);
+      }
+      if (deleteResult.ebirEntriesRemoved > 0) {
+        parts.push(`${deleteResult.ebirEntriesRemoved} shared profile entry(ies)`);
+      }
+
+      const failNote =
+        deleteResult.failedPaths.length > 0
+          ? ` · ${deleteResult.failedPaths.length} file(s) could not be deleted`
+          : '';
+      const resetNote = deleteResult.isResetToBlank ? ' (reset to blank profile)' : '';
+      showToast(
+        `Deleted "${deleteResult.deletedProfileName}": ${parts.join(', ')}${failNote}${resetNote}.`,
+        deleteResult.failedPaths.length > 0 ? 'error' : 'info'
+      );
     },
     [showToast]
   );
@@ -143,13 +196,14 @@ export default function App() {
             : prev
         );
         showToast(res.scanLog.message, res.scanLog.status === 'ok' ? 'info' : 'error');
+        void refreshProfileOverviews();
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Sync failed.', 'error');
       } finally {
         setIsSyncing(false);
       }
     },
-    [showToast]
+    [refreshProfileOverviews, showToast]
   );
 
   const handleUploadXmlFiles = useCallback(
@@ -163,13 +217,13 @@ export default function App() {
               obligations: res.obligations,
               detectedDirectories: res.detectedDirectories,
               scanLogs: res.scanLogs,
-              usingSampleData: res.usingSampleData,
             }
           : prev
       );
+      void refreshProfileOverviews();
       showToast(res.scanLog.message);
     },
-    [showToast]
+    [refreshProfileOverviews, showToast]
   );
 
   const handleAddManualReturn = useCallback(
@@ -180,9 +234,10 @@ export default function App() {
           ? { ...prev, filedReturns: res.filedReturns, obligations: res.obligations }
           : prev
       );
+      void refreshProfileOverviews();
       showToast('Verified filed return saved locally.');
     },
-    [showToast]
+    [refreshProfileOverviews, showToast]
   );
 
   const handleDeleteReturn = useCallback(
@@ -193,9 +248,10 @@ export default function App() {
           ? { ...prev, filedReturns: res.filedReturns, obligations: res.obligations }
           : prev
       );
+      void refreshProfileOverviews();
       showToast('Filed return removed from local archive.');
     },
-    [showToast]
+    [refreshProfileOverviews, showToast]
   );
 
   const handleUploadAttachment = useCallback(
@@ -358,6 +414,19 @@ export default function App() {
     ).length;
   }, [data]);
 
+  const { unfiledProfilesCount, hasOverdueProfiles } = useMemo(() => {
+    if (!data?.profileOverviews) {
+      return { unfiledProfilesCount: 0, hasOverdueProfiles: false };
+    }
+    const unfiled = data.profileOverviews.filter(
+      (p) => p.overdueCount > 0 || p.dueSoonCount > 0
+    );
+    return {
+      unfiledProfilesCount: unfiled.length,
+      hasOverdueProfiles: data.profileOverviews.some((p) => p.overdueCount > 0),
+    };
+  }, [data?.profileOverviews]);
+
   // Deduplicated daily native Windows / browser notification for overdue or due-soon (<=14d) filings
   useEffect(() => {
     if (!data || !data.settings.deadlineNotificationsEnabled) return;
@@ -450,11 +519,13 @@ export default function App() {
           activeProfileId={data.activeProfileId}
           onSwitchProfile={handleSwitchProfile}
           onCreateProfile={handleCreateProfile}
-          onDeleteProfile={handleDeleteProfile}
+          onRequestDeleteProfile={handleRequestDeleteProfile}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
           filedCount={data.filedReturns.length}
           urgentDeadlineCount={urgentDeadlineCount}
+          unfiledProfilesCount={unfiledProfilesCount}
+          hasOverdueProfiles={hasOverdueProfiles}
           isWebPreview={isWebPreview}
           isDownloadingKit={isDownloadingKit}
           onDownloadBuildKit={handleDownloadBuildKit}
@@ -479,10 +550,28 @@ export default function App() {
               />
             )}
 
+            {activeTab === 'profiles' && (
+              <ProfilesView
+                profileOverviews={data.profileOverviews ?? []}
+                activeProfileId={data.activeProfileId}
+                currencySymbol={data.settings.currencySymbol}
+                compactTables={data.settings.compactTables}
+                onRefresh={refreshProfileOverviews}
+                onSwitchAndNavigate={handleSwitchAndNavigate}
+                onCreateProfile={handleCreateProfile}
+                onRequestDeleteProfile={handleRequestDeleteProfile}
+              />
+            )}
+
             {activeTab === 'profile' && (
               <ProfileView
                 profile={data.profile}
                 onSaveProfile={handleSaveProfile}
+                onRequestDeleteProfile={handleRequestDeleteProfile}
+                onProfilesImported={(bootstrap, summary) => {
+                  setData(bootstrap);
+                  showToast(summary);
+                }}
               />
             )}
 
@@ -559,6 +648,16 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      {/* Real Profile & eBIRForms File Deletion Confirmation Modal */}
+      {deleteTarget && (
+        <DeleteProfileDialog
+          profileId={deleteTarget.id}
+          profileName={deleteTarget.name}
+          onCancel={() => setDeleteTarget(null)}
+          onConfirmDelete={handleConfirmDeleteProfile}
+        />
+      )}
 
       {/* Transient notification toast */}
       {toast && (

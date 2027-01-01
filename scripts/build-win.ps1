@@ -42,9 +42,20 @@ try {
     Write-Host "Active portable Node.js: $(& node -v)"
   }
 
-  # 2. Verify master Windows icon exists
+  # 2. Verify master Windows icon exists (restore from public/ if missing)
+  if (-not (Test-Path "build/icon.ico") -and (Test-Path "public/favicon.ico")) {
+    Write-Host "==> Restoring build/icon.ico from public/favicon.ico..."
+    New-Item -ItemType Directory -Force -Path "build/icons" | Out-Null
+    Copy-Item "public/favicon.ico" "build/icon.ico" -Force
+    foreach ($png in @("icon-32.png", "icon-128.png", "icon-256.png")) {
+      $src = Join-Path "public" $png
+      if (Test-Path $src) {
+        Copy-Item $src (Join-Path "build/icons" $png) -Force
+      }
+    }
+  }
   if (-not (Test-Path "build/icon.ico")) {
-    throw "Missing build/icon.ico. Ensure icon assets are present before packaging."
+    throw "Missing build/icon.ico and fallback public/favicon.ico. Ensure icon assets are present before packaging."
   }
 
   # 3. Install dependencies
@@ -61,9 +72,15 @@ try {
   Write-Host "==> Running core logic & XML parser unit tests..."
   npm test
 
-  # 6. Build shared React UI for production
-  Write-Host "==> Building shared frontend bundle..."
+  # 6. Build shared React UI and backend bundle for production
+  Write-Host "==> Building shared frontend and backend bundle..."
   npm run build
+  if (-not (Test-Path "dist/index.html")) {
+    throw "Build output missing: dist/index.html"
+  }
+  if (-not (Test-Path "dist-server/server.mjs")) {
+    throw "Build output missing: dist-server/server.mjs"
+  }
 
   # 7. Package standalone Windows NSIS Installer (.exe)
   Write-Host "==> Packaging RJSP BIR Windows Installer (.exe)..."

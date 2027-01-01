@@ -93,6 +93,154 @@ export interface ProfileSummary {
   updatedAt: string;
 }
 
+export interface ProfileUnfiledForm {
+  id: string;
+  formCode: string;
+  title: string;
+  frequency: FormFrequency;
+  periodLabel: string;
+  dueDate: string; // YYYY-MM-DD
+  daysUntilDue: number;
+  status: 'overdue' | 'due-soon' | 'upcoming';
+}
+
+export interface ProfileComplianceOverview {
+  id: number;
+  fullName: string;
+  tradeName: string;
+  tin: string;
+  branchCode: string;
+  rdoCode: string;
+  rdoName: string;
+  classification: TaxpayerClassification;
+  taxRegime: TaxRegime;
+  requiredFormsCount: number;
+  filedReturnsCount: number;
+  totalTaxPaid: number;
+  overdueCount: number;
+  dueSoonCount: number;
+  unfiledForms: ProfileUnfiledForm[];
+  nextDueDate: string | null;
+  complianceStatus: 'overdue' | 'due-soon' | 'up-to-date' | 'no-forms';
+  updatedAt: string;
+}
+
+export interface EbirMatchedFile {
+  path: string;
+  filename: string;
+  kind: 'return_xml' | 'profile_file' | 'profile_entry';
+  sizeBytes: number;
+  matchedBy: 'source_path' | 'tin_match' | 'profile_entry_xml';
+}
+
+export interface ProfileDeletePreview {
+  profileId: number;
+  fullName: string;
+  tradeName: string;
+  tin: string;
+  branchCode: string;
+  ebirDirectory: string;
+  ebirDirectoryExists: boolean;
+  isLastProfile: boolean;
+  hasValidTin: boolean;
+  dbCounts: {
+    filedReturns: number;
+    attachments: number;
+    savingsEntries: number;
+    savingsTargets: number;
+    scanLogs: number;
+  };
+  attachmentFiles: {
+    id: string;
+    filename: string;
+    sizeBytes: number;
+    existsOnDisk: boolean;
+  }[];
+  ebirFiles: EbirMatchedFile[];
+  skippedProtectedCount: number;
+  note?: string;
+}
+
+export interface ProfileDeleteResult {
+  deletedProfileId: number;
+  deletedProfileName: string;
+  dbDeleted: {
+    filedReturns: number;
+    attachments: number;
+    savingsEntries: number;
+    savingsTargets: number;
+    scanLogs: number;
+  };
+  attachmentsDeleted: number;
+  ebirFilesDeleted: number;
+  ebirEntriesRemoved: number;
+  deletedPaths: string[];
+  updatedPaths: string[];
+  failedPaths: { path: string; error: string }[];
+  ebirDirectoryExists: boolean;
+  isResetToBlank: boolean;
+}
+
+export type EbirProfileFieldKey =
+  | 'tin'
+  | 'branchCode'
+  | 'fullName'
+  | 'lastName'
+  | 'firstName'
+  | 'middleName'
+  | 'tradeName'
+  | 'rdoCode'
+  | 'lineOfBusiness'
+  | 'psicCode'
+  | 'streetAddress'
+  | 'barangay'
+  | 'cityMunicipality'
+  | 'province'
+  | 'zipCode'
+  | 'email'
+  | 'contactNumber';
+
+export interface DetectedEbirProfileFormat {
+  detected: boolean;
+  scannedDirectory: string;
+  sourcePath: string | null;
+  sourceFilename: string | null;
+  format: 'xml_shared' | 'xml_single' | 'json' | 'key_value' | 'delimited' | null;
+  xmlDeclaration: string | null;
+  containerTag: string | null;
+  entryTag: string | null;
+  usesAttributes: boolean;
+  delimiter: string | null;
+  hasHeader: boolean;
+  lineEnding: '\r\n' | '\n';
+  indent: string;
+  tinStyle: 'hyphenated' | 'compact' | 'with_branch';
+  branchStyle: '5digit' | '3digit' | 'none';
+  filenamePattern: 'tin_branch' | 'tin_hyphen' | 'profile_prefix' | 'shared_file';
+  fieldMap: Partial<Record<EbirProfileFieldKey, string>>;
+  sampleFilesScanned: number;
+  sampleProfilesFound: number;
+  notes: string;
+}
+
+export interface ParsedEbirProfileRecord {
+  sourcePath: string;
+  tin: string;
+  branchCode: string;
+  fullName: string;
+  tradeName: string;
+  rdoCode: string;
+  lineOfBusiness: string;
+  psicCode: string;
+  streetAddress: string;
+  barangay: string;
+  cityMunicipality: string;
+  province: string;
+  zipCode: string;
+  email: string;
+  contactNumber: string;
+}
+
 export interface CalendarDeadline {
   id: string;
   formCode: string;
@@ -174,7 +322,7 @@ export interface ScanLogEntry {
   id: number;
   scannedAt: string;
   directory: string;
-  trigger: 'startup' | 'manual' | 'profile_update' | 'auto_watch' | 'upload' | 'sample_seed';
+  trigger: 'startup' | 'manual' | 'profile_update' | 'auto_watch' | 'upload';
   totalFilesFound: number;
   filedImported: number;
   filedUpdated: number;
@@ -206,6 +354,7 @@ export interface AppSettings {
 export interface BootstrapPayload {
   profile: TaxpayerProfile;
   profiles: ProfileSummary[];
+  profileOverviews: ProfileComplianceOverview[];
   activeProfileId: number;
   filedReturns: FiledReturn[];
   savingsEntries: SavingsEntry[];
@@ -214,7 +363,6 @@ export interface BootstrapPayload {
   detectedDirectories: DetectedDirectory[];
   settings: AppSettings;
   dbPath: string;
-  usingSampleData: boolean;
   platform: string;
   obligations: FilingObligation[];
 }

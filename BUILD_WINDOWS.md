@@ -13,7 +13,7 @@ RJSP BIR uses **one shared React + Tailwind CSS UI** (`src/`) for both the Web U
   - Multi-monitor safe window size and position persistence with automatic monitor scaling
   - Native Windows folder picker for selecting `C:\eBIRForms\IAF_RDO_Copy`
   - Context-isolated IPC (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`)
-  - Stores the user's SQLite database inside `%APPDATA%\RJSP BIR\database\rjsp-bir.sqlite` (preserved during upgrades and uninstall)
+  - Stores all program data (SQLite database, attachments, logs, window state, and browser storage) inside `<install-dir>\data\` (with automatic one-time migration from legacy `%APPDATA%\RJSP BIR\` and safe fallback if the install folder is read-only)
 
 ## Icon Assets Included
 
@@ -49,6 +49,6 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-win.ps1
 The NSIS installer creates:
 - Start Menu shortcut (`RJSP BIR`)
 - Optional Desktop shortcut
-- Clean Windows uninstall entry (preserving `%APPDATA%\RJSP BIR\database\` so tax records are never lost)
+- Clean Windows uninstall entry (back up `<install-dir>\data\` before uninstalling to keep your tax records safe)
 - Embedded multi-resolution icon across the executable, installer, taskbar, title bar, and shortcuts
 - Zero dependency on Google AI Studio, Chrome, or Edge after installation

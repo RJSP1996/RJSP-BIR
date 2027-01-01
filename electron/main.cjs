@@ -24,10 +24,108 @@ const MIN_HEIGHT = 600;
 let mainWindow = null;
 let serverProcess = null;
 let serverPort = 0;
+let serverExitInfo = null;
+let serverLogTail = '';
+let serverLogPath = '';
+
+let appDataRoot = '';
+let browserDataDir = '';
+let usedInstallDirStorage = true;
+let storageFallbackReason = '';
+
+function getInstallDir() {
+  return app.isPackaged ? path.dirname(process.execPath) : path.resolve(__dirname, '..');
+}
+
+function isDirWritable(dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const probe = path.join(dir, `.write-test-${process.pid}-${Date.now()}`);
+    fs.writeFileSync(probe, 'ok', 'utf8');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function copyDirRecursiveIfMissing(srcDir, destDir) {
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursiveIfMissing(srcPath, destPath);
+    } else if (entry.isFile() && !fs.existsSync(destPath)) {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
+function migrateLegacyAppData(legacyUserDataDir, targetDataDir) {
+  try {
+    if (!legacyUserDataDir || path.resolve(legacyUserDataDir) === path.resolve(targetDataDir)) {
+      return;
+    }
+    const targetDb = path.join(targetDataDir, 'rjsp-bir.sqlite');
+    if (fs.existsSync(targetDb)) return;
+
+    const legacyDbDir = path.join(legacyUserDataDir, 'database');
+    const legacyDb = path.join(legacyDbDir, 'rjsp-bir.sqlite');
+    if (fs.existsSync(legacyDb)) {
+      fs.mkdirSync(targetDataDir, { recursive: true });
+      for (const suffix of ['', '-wal', '-shm']) {
+        const src = `${legacyDb}${suffix}`;
+        const dest = `${targetDb}${suffix}`;
+        if (fs.existsSync(src) && !fs.existsSync(dest)) {
+          fs.copyFileSync(src, dest);
+        }
+      }
+      copyDirRecursiveIfMissing(
+        path.join(legacyDbDir, 'attachments'),
+        path.join(targetDataDir, 'attachments')
+      );
+    }
+
+    const legacyWindowState = path.join(legacyUserDataDir, 'window-state.json');
+    const targetWindowState = path.join(targetDataDir, 'window-state.json');
+    if (fs.existsSync(legacyWindowState) && !fs.existsSync(targetWindowState)) {
+      fs.copyFileSync(legacyWindowState, targetWindowState);
+    }
+  } catch {
+    // Non-fatal migration attempt; app still launches cleanly
+  }
+}
+
+function configurePortableStoragePaths() {
+  const legacyUserDataDir = app.getPath('userData');
+  const installDataDir = path.join(getInstallDir(), 'data');
+
+  if (isDirWritable(installDataDir)) {
+    appDataRoot = installDataDir;
+    browserDataDir = path.join(installDataDir, 'browser');
+    usedInstallDirStorage = true;
+    migrateLegacyAppData(legacyUserDataDir, installDataDir);
+  } else {
+    appDataRoot = path.join(legacyUserDataDir, 'data');
+    browserDataDir = legacyUserDataDir;
+    usedInstallDirStorage = false;
+    storageFallbackReason = `Install directory is not writable: ${installDataDir}`;
+    fs.mkdirSync(appDataRoot, { recursive: true });
+  }
+
+  fs.mkdirSync(browserDataDir, { recursive: true });
+  app.setPath('userData', browserDataDir);
+  app.setPath('sessionData', browserDataDir);
+}
 
 if (process.platform === 'win32') {
   app.setAppUserModelId(APP_ID);
 }
+
+// Configure install-directory storage before single-instance lock & Chromium startup
+configurePortableStoragePaths();
 
 // Single-instance lock so user data / SQLite DB is never opened twice
 const gotLock = app.requestSingleInstanceLock();
@@ -43,7 +141,7 @@ if (!gotLock) {
 }
 
 function getBoundsStatePath() {
-  return path.join(app.getPath('userData'), 'window-state.json');
+  return path.join(appDataRoot, 'window-state.json');
 }
 
 function computeAdaptiveDefaultSize() {
@@ -115,25 +213,72 @@ function findAvailablePort() {
   });
 }
 
-function waitForHealth(port, timeoutMs = 15000) {
+function appendServerLog(chunk) {
+  const text = String(chunk || '');
+  if (!text) return;
+  serverLogTail = (serverLogTail + text).slice(-2500);
+  if (serverLogPath) {
+    try {
+      fs.appendFileSync(serverLogPath, text, 'utf8');
+    } catch {
+      // Non-fatal logging error
+    }
+  }
+}
+
+function buildStartupErrorDetails(fallbackMessage) {
+  const lines = [fallbackMessage];
+  if (serverExitInfo) {
+    lines.push(
+      `Backend exited early (code: ${serverExitInfo.code ?? 'null'}, signal: ${serverExitInfo.signal ?? 'none'}).`
+    );
+  }
+  const trimmed = serverLogTail.trim();
+  if (trimmed) {
+    lines.push('', 'Details:', trimmed.slice(-900));
+  }
+  if (serverLogPath) {
+    lines.push('', `Log file: ${serverLogPath}`);
+  }
+  return lines.join('\n');
+}
+
+function waitForHealth(port, timeoutMs = 25000) {
   const start = Date.now();
   return new Promise((resolve, reject) => {
     const check = () => {
-      const req = http.get(`http://127.0.0.1:${port}/api/health`, (res) => {
-        res.resume();
-        if (res.statusCode === 200) {
-          resolve();
+      if (serverExitInfo) {
+        reject(new Error(buildStartupErrorDetails('Local RJSP BIR service stopped during startup.')));
+        return;
+      }
+
+      const req = http.get(
+        { host: '127.0.0.1', port, path: '/api/health', timeout: 2000 },
+        (res) => {
+          res.resume();
+          if (res.statusCode === 200) {
+            resolve();
+          } else if (Date.now() - start < timeoutMs) {
+            setTimeout(check, 200);
+          } else {
+            reject(new Error(buildStartupErrorDetails('Local backend health check timed out.')));
+          }
+        }
+      );
+
+      req.on('timeout', () => {
+        req.destroy();
+      });
+
+      req.on('error', () => {
+        if (serverExitInfo) {
+          reject(
+            new Error(buildStartupErrorDetails('Local RJSP BIR service stopped during startup.'))
+          );
         } else if (Date.now() - start < timeoutMs) {
           setTimeout(check, 200);
         } else {
-          reject(new Error('Local backend health check timed out.'));
-        }
-      });
-      req.on('error', () => {
-        if (Date.now() - start < timeoutMs) {
-          setTimeout(check, 200);
-        } else {
-          reject(new Error('Unable to connect to local RJSP BIR service.'));
+          reject(new Error(buildStartupErrorDetails('Unable to connect to local RJSP BIR service.')));
         }
       });
     };
@@ -143,29 +288,71 @@ function waitForHealth(port, timeoutMs = 15000) {
 
 function startLocalBackend(port) {
   const appRoot = app.getAppPath();
-  const dataDir = path.join(app.getPath('userData'), 'database');
+  const dataDir = appDataRoot;
+  const logsDir = path.join(appDataRoot, 'logs');
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
+  if (!fs.existsSync(logsDir)) {
+    fs.mkdirSync(logsDir, { recursive: true });
+  }
 
-  const serverEntry = path.join(appRoot, 'server.ts');
+  serverExitInfo = null;
+  serverLogTail = '';
+  serverLogPath = path.join(logsDir, 'server.log');
+  try {
+    fs.writeFileSync(
+      serverLogPath,
+      `[${new Date().toISOString()}] Starting RJSP BIR backend on 127.0.0.1:${port}\n`,
+      'utf8'
+    );
+  } catch {
+    // Non-fatal
+  }
+
+  const bundledEntry = path.join(appRoot, 'dist-server', 'server.mjs');
+  const tsEntry = path.join(appRoot, 'server.ts');
+  const useBundled = fs.existsSync(bundledEntry);
+  const spawnArgs = useBundled ? [bundledEntry] : ['--experimental-strip-types', tsEntry];
+
+  appendServerLog(
+    `[launch] runtime=${process.execPath} entry=${useBundled ? bundledEntry : tsEntry} cwd=${appRoot} dataDir=${dataDir} installDirStorage=${usedInstallDirStorage}\n`
+  );
+  if (storageFallbackReason) {
+    appendServerLog(`[storage-warning] ${storageFallbackReason}\n`);
+  }
+
   const env = {
     ...process.env,
     NODE_ENV: 'production',
+    HOST: '127.0.0.1',
     PORT: String(port),
     RJSP_BIR_DATA_DIR: dataDir,
+    ELECTRON_RUN_AS_NODE: '1',
   };
 
-  // Use packaged Electron node runtime with built-in Node 22 TS/SQLite support
-  serverProcess = spawn(process.execPath, ['--experimental-strip-types', serverEntry], {
+  serverProcess = spawn(process.execPath, spawnArgs, {
     cwd: appRoot,
-    env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
-    stdio: 'ignore',
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
 
+  if (serverProcess.stdout) {
+    serverProcess.stdout.on('data', appendServerLog);
+  }
+  if (serverProcess.stderr) {
+    serverProcess.stderr.on('data', appendServerLog);
+  }
+
   serverProcess.on('error', (err) => {
-    dialog.showErrorBox('RJSP BIR Startup Error', `Failed to start local database service:\n${err.message}`);
+    serverExitInfo = { code: null, signal: err.message };
+    appendServerLog(`[spawn-error] ${err.stack || err.message}\n`);
+  });
+
+  serverProcess.on('exit', (code, signal) => {
+    serverExitInfo = { code, signal };
+    appendServerLog(`[exit] code=${code} signal=${signal}\n`);
   });
 }
 

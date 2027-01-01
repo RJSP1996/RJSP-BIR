@@ -6,8 +6,13 @@
 import type {
   AppSettings,
   BootstrapPayload,
+  DetectedEbirProfileFormat,
   FiledReturn,
   FilingObligation,
+  ParsedEbirProfileRecord,
+  ProfileComplianceOverview,
+  ProfileDeletePreview,
+  ProfileDeleteResult,
   ProfileSummary,
   ReturnAttachment,
   SavingsEntry,
@@ -113,9 +118,50 @@ export const api = {
       method: 'POST',
     }),
 
-  deleteProfile: (id: number) =>
-    requestJson<BootstrapPayload>(`/api/profiles/${encodeURIComponent(String(id))}`, {
-      method: 'DELETE',
+  getProfileDeletePreview: (id: number) =>
+    requestJson<ProfileDeletePreview>(
+      `/api/profiles/${encodeURIComponent(String(id))}/delete-preview`
+    ),
+
+  deleteProfile: (id: number, options: { deleteEbirFiles?: boolean } = {}) =>
+    requestJson<{ deleteResult: ProfileDeleteResult; bootstrap: BootstrapPayload }>(
+      `/api/profiles/${encodeURIComponent(String(id))}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ deleteEbirFiles: Boolean(options.deleteEbirFiles) }),
+      }
+    ),
+
+  getProfilesOverview: () =>
+    requestJson<{ profileOverviews: ProfileComplianceOverview[]; activeProfileId: number }>(
+      '/api/profiles/overview'
+    ),
+
+  getEbirProfileFormat: (directory?: string) =>
+    requestJson<{ format: DetectedEbirProfileFormat; profiles: ParsedEbirProfileRecord[] }>(
+      `/api/ebir/profile-format${directory ? `?directory=${encodeURIComponent(directory)}` : ''}`
+    ),
+
+  importEbirProfiles: (directory?: string) =>
+    requestJson<{
+      imported: number;
+      updated: number;
+      format: DetectedEbirProfileFormat;
+      bootstrap: BootstrapPayload;
+    }>('/api/ebir/profile-format/import', {
+      method: 'POST',
+      body: JSON.stringify({ directory }),
+    }),
+
+  writeEbirProfile: (directory?: string) =>
+    requestJson<{
+      ok: true;
+      action: 'updated' | 'appended' | 'created';
+      path: string;
+      format: DetectedEbirProfileFormat;
+    }>('/api/ebir/profile-format/write', {
+      method: 'POST',
+      body: JSON.stringify({ directory }),
     }),
 
   syncNow: (directory?: string) =>
@@ -125,7 +171,7 @@ export const api = {
     }),
 
   uploadXmlFiles: (files: { filename: string; content: string }[]) =>
-    requestJson<SyncResponse & { scanLogs: ScanLogEntry[]; usingSampleData: boolean }>(
+    requestJson<SyncResponse & { scanLogs: ScanLogEntry[] }>(
       '/api/returns/upload',
       {
         method: 'POST',

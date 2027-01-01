@@ -18,6 +18,7 @@ import {
   Settings,
   Trash2,
   UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import { formatTin } from '../../shared/birForms';
@@ -25,6 +26,7 @@ import type { ProfileSummary, TaxpayerProfile } from '../../shared/types';
 
 export type NavTab =
   | 'overview'
+  | 'profiles'
   | 'profile'
   | 'returns'
   | 'calendar'
@@ -35,6 +37,7 @@ export type NavTab =
 
 export const NAV_ITEMS: { id: NavTab; label: string; title: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', title: 'Overview', icon: LayoutDashboard },
+  { id: 'profiles', label: 'All Profiles', title: 'All Taxpayer Profiles', icon: Users },
   { id: 'profile', label: 'Taxpayer Profile', title: 'Taxpayer Profile', icon: UserCheck },
   { id: 'returns', label: 'Filed Returns', title: 'Filed Returns', icon: FileCheck2 },
   { id: 'calendar', label: 'Calendar', title: 'Compliance Calendar', icon: CalendarDays },
@@ -52,11 +55,13 @@ interface SidebarProps {
   activeProfileId: number;
   onSwitchProfile: (id: number) => Promise<void>;
   onCreateProfile: (name: string) => Promise<void>;
-  onDeleteProfile: (id: number) => Promise<void>;
+  onRequestDeleteProfile: (id: number, name: string) => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   filedCount: number;
   urgentDeadlineCount: number;
+  unfiledProfilesCount: number;
+  hasOverdueProfiles: boolean;
   isWebPreview: boolean;
   isDownloadingKit: boolean;
   onDownloadBuildKit: () => void;
@@ -70,11 +75,13 @@ export function Sidebar({
   activeProfileId,
   onSwitchProfile,
   onCreateProfile,
-  onDeleteProfile,
+  onRequestDeleteProfile,
   mobileOpen,
   onCloseMobile,
   filedCount,
   urgentDeadlineCount,
+  unfiledProfilesCount,
+  hasOverdueProfiles,
   isWebPreview,
   isDownloadingKit,
   onDownloadBuildKit,
@@ -82,7 +89,6 @@ export function Sidebar({
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const switcherRef = useRef<HTMLDivElement | null>(null);
 
@@ -92,7 +98,6 @@ export function Sidebar({
       if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
         setSwitcherOpen(false);
         setCreating(false);
-        setConfirmDeleteId(null);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -134,7 +139,6 @@ export function Sidebar({
               onClick={() => {
                 setSwitcherOpen((v) => !v);
                 setCreating(false);
-                setConfirmDeleteId(null);
               }}
               className="btn-tactile flex min-w-0 flex-1 items-center gap-2.5 text-left"
             >
@@ -221,35 +225,17 @@ export function Sidebar({
                         </div>
                       </button>
 
-                      {profiles.length > 1 && (
-                        confirmDeleteId === p.id ? (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={async () => {
-                              setBusy(true);
-                              try {
-                                await onDeleteProfile(p.id);
-                                setConfirmDeleteId(null);
-                              } finally {
-                                setBusy(false);
-                              }
-                            }}
-                            className="shrink-0 rounded bg-red-500/20 px-1.5 py-1 text-[10px] font-medium text-red-300 hover:bg-red-500/30"
-                          >
-                            Del
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            aria-label={`Delete profile ${p.fullName || 'Untitled Profile'}`}
-                            onClick={() => setConfirmDeleteId(p.id)}
-                            className="shrink-0 rounded p-1 text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-red-500/15 hover:text-red-300 group-hover:opacity-100 focus:opacity-100"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        )
-                      )}
+                      <button
+                        type="button"
+                        aria-label={`Delete profile ${p.fullName || 'Untitled Profile'}`}
+                        onClick={() => {
+                          setSwitcherOpen(false);
+                          onRequestDeleteProfile(p.id, p.fullName);
+                        }}
+                        className="shrink-0 rounded p-1 text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-red-500/15 hover:text-red-300 group-hover:opacity-100 focus:opacity-100"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
                     </li>
                   );
                 })}
@@ -263,7 +249,7 @@ export function Sidebar({
                       autoFocus
                       value={newName}
                       onChange={(e) => setNewName(e.target.value)}
-                      placeholder="Taxpayer name (optional)"
+                      placeholder="Last Name, First Name, Middle Name"
                       aria-label="New taxpayer profile name"
                       className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
                     />
@@ -329,6 +315,19 @@ export function Sidebar({
                   />
                   <span className="truncate">{item.label}</span>
                 </span>
+                {item.id === 'profiles' && (
+                  <span
+                    className={`font-mono-num text-[11px] font-semibold ${
+                      unfiledProfilesCount > 0
+                        ? hasOverdueProfiles
+                          ? 'text-red-400'
+                          : 'text-amber-400'
+                        : 'text-[var(--text-muted)] font-normal'
+                    }`}
+                  >
+                    {unfiledProfilesCount > 0 ? unfiledProfilesCount : profiles.length}
+                  </span>
+                )}
                 {item.id === 'returns' && (
                   <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
                     {filedCount}

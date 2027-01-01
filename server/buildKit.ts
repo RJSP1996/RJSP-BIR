@@ -28,6 +28,7 @@ const INCLUDE_FILES = [
 const INCLUDE_DIRS = [
   'build',
   'dist',
+  'dist-server',
   'electron',
   'public',
   'scripts',
@@ -240,6 +241,27 @@ export function buildOrGetBuildKitArchive(
       mtime: stat.mtime,
     };
   });
+
+  // Guarantee Windows installer icons exist inside build/ even when build/ is gitignored
+  const fallbackIcons: Array<[string, string]> = [
+    ['build/icon.ico', 'public/favicon.ico'],
+    ['build/icons/icon-32.png', 'public/icon-32.png'],
+    ['build/icons/icon-128.png', 'public/icon-128.png'],
+    ['build/icons/icon-256.png', 'public/icon-256.png'],
+  ];
+  for (const [targetRel, sourceRel] of fallbackIcons) {
+    if (relFiles.includes(targetRel)) continue;
+    const sourceFull = path.join(rootDir, sourceRel);
+    if (fs.existsSync(sourceFull) && fs.statSync(sourceFull).isFile()) {
+      const stat = fs.statSync(sourceFull);
+      entries.push({
+        name: `${ARCHIVE_PREFIX}/${targetRel}`,
+        data: fs.readFileSync(sourceFull),
+        mtime: stat.mtime,
+      });
+      relFiles.push(targetRel);
+    }
+  }
 
   const manifestLines = [
     'RJSP BIR — Windows Build Kit Manifest',

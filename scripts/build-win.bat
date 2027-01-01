@@ -120,7 +120,17 @@ if not exist "electron\preload.cjs" (
     goto :fail
 )
 if not exist "build\icon.ico" (
-    echo [ERROR] Missing build\icon.ico.
+    if exist "public\favicon.ico" (
+        echo       Restoring build\icon.ico from public\favicon.ico...
+        if not exist "build\icons" mkdir "build\icons"
+        copy /Y "public\favicon.ico" "build\icon.ico" >nul
+        if exist "public\icon-32.png" copy /Y "public\icon-32.png" "build\icons\icon-32.png" >nul
+        if exist "public\icon-128.png" copy /Y "public\icon-128.png" "build\icons\icon-128.png" >nul
+        if exist "public\icon-256.png" copy /Y "public\icon-256.png" "build\icons\icon-256.png" >nul
+    )
+)
+if not exist "build\icon.ico" (
+    echo [ERROR] Missing build\icon.ico and fallback public\favicon.ico.
     goto :fail
 )
 echo       All required project files and build\icon.ico verified.
@@ -163,10 +173,18 @@ echo.
 REM ----------------------------------------------------------------------------
 REM Step 5: Build shared production frontend UI
 REM ----------------------------------------------------------------------------
-echo [5/6] Building production React + Tailwind UI bundle...
+echo [5/6] Building production React + Tailwind UI and backend bundle...
 call npm run build
 if errorlevel 1 (
-    echo [ERROR] Production frontend build failed.
+    echo [ERROR] Production build failed.
+    goto :fail
+)
+if not exist "dist\index.html" (
+    echo [ERROR] Build output missing: dist\index.html
+    goto :fail
+)
+if not exist "dist-server\server.mjs" (
+    echo [ERROR] Build output missing: dist-server\server.mjs
     goto :fail
 )
 echo.

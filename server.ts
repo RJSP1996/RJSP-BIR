@@ -6,9 +6,9 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
+import { fileURLToPath } from 'node:url';
 import { csvEscape } from './shared/ebirParser.ts';
-import { normalizeFormCode } from './shared/birForms.ts';
+import { normalizeFormCode, normalizeTin } from './shared/birForms.ts';
 import {
   addAttachmentRecord,
   addSavingsEntry,
@@ -25,9 +25,11 @@ import {
   getMeta,
   getObligationsForCurrentState,
   getProfile,
+  getProfileDeletePreview,
   getSettings,
   importFullBackup,
   listFiledReturns,
+  listProfileComplianceOverviews,
   listProfiles,
   listSavingsEntries,
   listSavingsTargets,
@@ -49,6 +51,7 @@ import {
 } from './server/attachments.ts';
 import {
   detectEbirDirectories,
+  getCandidateEbirDirectories,
   hashContent,
   ingestUploadedXmlFiles,
   refreshDirectoryWatcher,
@@ -58,15 +61,35 @@ import {
   BUILD_KIT_FILENAME,
   buildOrGetBuildKitArchive,
 } from './server/buildKit.ts';
+import {
+  scanAndAdaptEbirProfiles,
+  writeProfileInAdaptedFormat,
+} from './server/ebirProfileFormat.ts';
 import type { BootstrapPayload, SyncResponse } from './shared/types.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
 const isProduction = process.env.NODE_ENV === 'production';
+const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+function resolveAppRootDir(): string {
+  // When running bundled from dist-server/server.mjs, project root is parent directory
+  const candidates = [
+    path.resolve(SERVER_DIR),
+    path.resolve(SERVER_DIR, '..'),
+    path.resolve(process.cwd()),
+  ];
+  return (
+    candidates.find((dir) => fs.existsSync(path.join(dir, 'dist', 'index.html'))) ||
+    path.resolve(process.cwd())
+  );
+}
 
 function buildBootstrapPayload(): BootstrapPayload {
   return {
     profile: getProfile(),
     profiles: listProfiles(),
+    profileOverviews: listProfileComplianceOverviews(),
     activeProfileId: getActiveProfileId(),
     filedReturns: listFiledReturns(),
     savingsEntries: listSavingsEntries(),
@@ -75,7 +98,6 @@ function buildBootstrapPayload(): BootstrapPayload {
     detectedDirectories: detectEbirDirectories(),
     settings: getSettings(),
     dbPath: DB_PATH,
-    usingSampleData: getMeta('using_sample_data') === '1',
     platform: process.platform,
     obligations: getObligationsForCurrentState(),
   };
@@ -165,6 +187,17 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.get('/api/profiles/overview', (_req, res) => {
+    try {
+      res.json({
+        profileOverviews: listProfileComplianceOverviews(),
+        activeProfileId: getActiveProfileId(),
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to compute taxpayer compliance overview.' });
+    }
+  });
+
   app.post('/api/profiles', (req, res) => {
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -195,6 +228,25 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.get('/api/profiles/:id/delete-preview', (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid profile ID.' });
+        return;
+      }
+      const candidates = getCandidateEbirDirectories().map((c) => c.path);
+      const preview = getProfileDeletePreview(id, candidates);
+      if (!preview) {
+        res.status(404).json({ error: 'Taxpayer profile not found.' });
+        return;
+      }
+      res.json(preview);
+    } catch {
+      res.status(500).json({ error: 'Failed to scan related files for deletion.' });
+    }
+  });
+
   app.delete('/api/profiles/:id', (req, res) => {
     try {
       const id = Number(req.params.id);
@@ -202,15 +254,134 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: 'Invalid profile ID.' });
         return;
       }
-      const ok = deleteProfile(id);
-      if (!ok) {
+      const deleteEbirFiles =
+        req.body?.deleteEbirFiles === true || req.query.deleteEbirFiles === 'true';
+      const candidates = getCandidateEbirDirectories().map((c) => c.path);
+      const deleteResult = deleteProfile(id, {
+        deleteEbirFiles,
+        candidateDirectories: candidates,
+      });
+      if (!deleteResult) {
         res.status(404).json({ error: 'Taxpayer profile not found.' });
         return;
       }
       refreshDirectoryWatcher();
-      res.json(buildBootstrapPayload());
+      res.json({
+        deleteResult,
+        bootstrap: buildBootstrapPayload(),
+      });
     } catch {
       res.status(500).json({ error: 'Failed to delete taxpayer profile.' });
+    }
+  });
+
+  // Auto-scan and adapt to real eBIRForms profile file format on disk
+  app.get('/api/ebir/profile-format', (req, res) => {
+    try {
+      const profile = getProfile();
+      const dirParam = typeof req.query.directory === 'string' ? req.query.directory.trim() : '';
+      const candidates = [
+        dirParam,
+        profile.ebirDirectory,
+        ...getCandidateEbirDirectories().map((c) => c.path),
+      ].filter(Boolean);
+      const scanned = scanAndAdaptEbirProfiles(candidates);
+      res.json(scanned);
+    } catch {
+      res.status(500).json({ error: 'Failed to scan eBIRForms profile file format.' });
+    }
+  });
+
+  app.post('/api/ebir/profile-format/import', (req, res) => {
+    try {
+      const active = getProfile();
+      const dirParam = typeof req.body?.directory === 'string' ? req.body.directory.trim() : '';
+      const candidates = [
+        dirParam,
+        active.ebirDirectory,
+        ...getCandidateEbirDirectories().map((c) => c.path),
+      ].filter(Boolean);
+      const scanned = scanAndAdaptEbirProfiles(candidates);
+      if (!scanned.format.detected || scanned.profiles.length === 0) {
+        res.status(404).json({
+          error: scanned.format.notes || 'No readable eBIRForms profile records found on disk.',
+          format: scanned.format,
+        });
+        return;
+      }
+
+      const existing = listProfiles();
+      let imported = 0;
+      let updated = 0;
+      for (const rec of scanned.profiles) {
+        const recTin9 = normalizeTin(rec.tin);
+        const match = existing.find(
+          (p) => recTin9.length === 9 && normalizeTin(p.tin) === recTin9
+        );
+        const patch = {
+          fullName: rec.fullName || undefined,
+          tradeName: rec.tradeName || undefined,
+          tin: rec.tin || undefined,
+          branchCode: rec.branchCode || undefined,
+          rdoCode: rec.rdoCode || undefined,
+          lineOfBusiness: rec.lineOfBusiness || undefined,
+          psicCode: rec.psicCode || undefined,
+          streetAddress: rec.streetAddress || undefined,
+          barangay: rec.barangay || undefined,
+          cityMunicipality: rec.cityMunicipality || undefined,
+          province: rec.province || undefined,
+          zipCode: rec.zipCode || undefined,
+          email: rec.email || undefined,
+          contactNumber: rec.contactNumber || undefined,
+          ebirDirectory: dirParam || active.ebirDirectory || scanned.format.scannedDirectory,
+        };
+        if (match) {
+          updateProfile(patch, match.id);
+          updated++;
+        } else {
+          createProfile(patch);
+          imported++;
+        }
+      }
+
+      refreshDirectoryWatcher();
+      res.json({
+        imported,
+        updated,
+        format: scanned.format,
+        bootstrap: buildBootstrapPayload(),
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to import eBIRForms profiles from disk.' });
+    }
+  });
+
+  app.post('/api/ebir/profile-format/write', (req, res) => {
+    try {
+      const profile = getProfile();
+      const dirParam = typeof req.body?.directory === 'string' ? req.body.directory.trim() : '';
+      const candidates = [
+        dirParam,
+        profile.ebirDirectory,
+        ...getCandidateEbirDirectories().map((c) => c.path),
+      ].filter(Boolean);
+      const scanned = scanAndAdaptEbirProfiles(candidates);
+      if (!scanned.format.detected) {
+        res.status(404).json({
+          error: scanned.format.notes || 'No existing eBIRForms profile format found on disk.',
+          format: scanned.format,
+        });
+        return;
+      }
+
+      const result = writeProfileInAdaptedFormat(profile, scanned.format);
+      if (!result.ok) {
+        res.status(400).json({ error: result.error, format: scanned.format });
+        return;
+      }
+      res.json({ ...result, format: scanned.format });
+    } catch {
+      res.status(500).json({ error: 'Failed to write profile in adapted eBIRForms format.' });
     }
   });
 
@@ -252,13 +423,9 @@ async function startServer(): Promise<void> {
       }
 
       const scanLog = ingestUploadedXmlFiles(sanitized);
-      if (scanLog.filedImported > 0) {
-        setMeta('using_sample_data', '0');
-      }
       res.json({
         ...buildSyncResponse(scanLog),
         scanLogs: listScanLogs(20),
-        usingSampleData: getMeta('using_sample_data') === '1',
       });
     } catch {
       res.status(500).json({ error: 'Failed to parse uploaded XML files.' });
@@ -763,21 +930,22 @@ async function startServer(): Promise<void> {
 
   // Mount Vite middleware in dev or static files in production
   if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const distDir = path.join(resolveAppRootDir(), 'dist');
     app.use(express.static(distDir));
     app.get(/.*/, (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`RJSP BIR server listening on http://localhost:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`RJSP BIR server listening on http://${HOST}:${PORT}`);
   });
 }
 
