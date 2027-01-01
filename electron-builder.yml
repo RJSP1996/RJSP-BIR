@@ -1,6 +1,7 @@
 appId: com.rjsp.bir
 productName: RJSP BIR
 copyright: Copyright © 2027 Rodney Jan S. Parian (RJSP)
+asar: false
 directories:
   output: release
   buildResources: build
@@ -34,7 +35,6 @@ win:
         - x64
   icon: build/icon.ico
   artifactName: RJSP-BIR-Setup-${version}.exe
-  publisherName: Rodney Jan S. Parian
 
 nsis:
   oneClick: false

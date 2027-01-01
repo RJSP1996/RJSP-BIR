@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
-import { Check, Download, Package } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Bell, Check, Download, FileJson, Package, Upload } from 'lucide-react';
 import type { AccentTheme, AppSettings } from '../../shared/types';
 import { api } from '../lib/api';
 
@@ -16,6 +16,8 @@ interface SettingsViewProps {
   isDownloadingKit: boolean;
   onDownloadBuildKit: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  onRestoreBackup: (backupObject: unknown) => Promise<void>;
+  onTestNotification: () => Promise<void>;
 }
 
 const ACCENT_OPTIONS: { id: AccentTheme; label: string; swatch: string; note: string }[] = [
@@ -33,8 +35,14 @@ export function SettingsView({
   isDownloadingKit,
   onDownloadBuildKit,
   onUpdateSettings,
+  onRestoreBackup,
+  onTestNotification,
 }: SettingsViewProps) {
   const [kitInfo, setKitInfo] = useState<{ available: boolean; sizeBytes: number } | null>(null);
+  const [restoreConfirm, setRestoreConfirm] = useState<{ filename: string; payload: unknown } | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!isWebPreview) return;
@@ -153,6 +161,37 @@ export function SettingsView({
         </div>
       </section>
 
+      {/* Deadline Notifications */}
+      <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <label className="flex cursor-pointer items-start gap-3">
+            <input
+              type="checkbox"
+              data-testid="settings-notifications-toggle"
+              checked={settings.deadlineNotificationsEnabled}
+              onChange={(e) => onUpdateSettings({ deadlineNotificationsEnabled: e.target.checked })}
+              className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
+            />
+            <span className="text-xs">
+              <span className="block text-sm font-semibold text-[var(--text-primary)]">
+                Deadline Reminder Notifications
+              </span>
+              <span className="mt-0.5 block text-[var(--text-muted)]">
+                Shows native Windows toast notifications (or browser alerts in Web Preview) once per day when BIR filings are overdue or due within 14 days.
+              </span>
+            </span>
+          </label>
+          <button
+            type="button"
+            onClick={() => onTestNotification()}
+            className="btn-tactile flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--bg-surface-hover)] whitespace-nowrap"
+          >
+            <Bell className="h-3.5 w-3.5 text-[var(--accent)]" />
+            Test Notification
+          </button>
+        </div>
+      </section>
+
       {/* Windows Desktop Build Kit (Web Preview Only) */}
       {isWebPreview && (
         <section
@@ -207,9 +246,12 @@ export function SettingsView({
           />
           <div className="min-w-0 flex-1 space-y-2">
             <div>
-              <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
-                RJSP BIR
-              </h2>
+              <div className="flex items-baseline gap-2">
+                <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                  RJSP BIR
+                </h2>
+                <span className="font-mono-num text-xs text-[var(--text-muted)]">Version 1.0</span>
+              </div>
               <p className="text-xs text-[var(--text-secondary)]">
                 Made by RJSP (Rodney Jan S. Parian)
               </p>
@@ -232,6 +274,84 @@ export function SettingsView({
                 </dd>
               </div>
             </dl>
+
+            <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3">
+              <button
+                type="button"
+                onClick={() => api.downloadJsonBackup()}
+                className="btn-tactile flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--bg-surface-hover)]"
+              >
+                <FileJson className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Export JSON Backup
+              </button>
+              <input
+                ref={restoreInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  setRestoreError(null);
+                  try {
+                    const parsed = JSON.parse(await file.text());
+                    setRestoreConfirm({ filename: file.name, payload: parsed });
+                  } catch {
+                    setRestoreError('Invalid JSON backup file.');
+                  }
+                }}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={restoreBusy}
+                onClick={() => restoreInputRef.current?.click()}
+                className="btn-tactile flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-60"
+              >
+                <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
+                Restore JSON Backup
+              </button>
+            </div>
+
+            {restoreError && (
+              <div role="alert" className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-xs text-red-300">
+                {restoreError}
+              </div>
+            )}
+
+            {restoreConfirm && (
+              <div className="flex flex-col gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-100 sm:flex-row sm:items-center sm:justify-between">
+                <span>Replace all local profiles and records with {restoreConfirm.filename}?</span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setRestoreConfirm(null)}
+                    className="rounded px-2 py-1 text-amber-200/80 hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={restoreBusy}
+                    onClick={async () => {
+                      setRestoreBusy(true);
+                      setRestoreError(null);
+                      try {
+                        await onRestoreBackup(restoreConfirm.payload);
+                        setRestoreConfirm(null);
+                      } catch (err) {
+                        setRestoreError(err instanceof Error ? err.message : 'Restore failed.');
+                      } finally {
+                        setRestoreBusy(false);
+                      }
+                    }}
+                    className="rounded bg-amber-500 px-2.5 py-1 font-semibold text-zinc-950 hover:bg-amber-400"
+                  >
+                    Confirm
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </section>

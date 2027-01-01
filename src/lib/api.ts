@@ -8,6 +8,8 @@ import type {
   BootstrapPayload,
   FiledReturn,
   FilingObligation,
+  ProfileSummary,
+  ReturnAttachment,
   SavingsEntry,
   SavingsTarget,
   ScanLogEntry,
@@ -24,6 +26,7 @@ export interface DesktopBridge {
   isMaximized: () => Promise<boolean>;
   selectFolder: () => Promise<string | null>;
   openPath: (targetPath: string) => Promise<boolean>;
+  showNotification?: (payload: { title: string; body: string }) => Promise<boolean>;
   onMaximizedChange?: (cb: (maximized: boolean) => void) => () => void;
 }
 
@@ -87,6 +90,8 @@ export const api = {
   updateProfile: (patch: Partial<TaxpayerProfile>) =>
     requestJson<{
       profile: TaxpayerProfile;
+      profiles: ProfileSummary[];
+      activeProfileId: number;
       scanLog: ScanLogEntry | null;
       filedReturns: FiledReturn[];
       obligations: FilingObligation[];
@@ -95,6 +100,22 @@ export const api = {
     }>('/api/profile', {
       method: 'PUT',
       body: JSON.stringify(patch),
+    }),
+
+  createProfile: (patch?: Partial<TaxpayerProfile>) =>
+    requestJson<BootstrapPayload>('/api/profiles', {
+      method: 'POST',
+      body: JSON.stringify(patch ?? {}),
+    }),
+
+  activateProfile: (id: number) =>
+    requestJson<BootstrapPayload>(`/api/profiles/${encodeURIComponent(String(id))}/activate`, {
+      method: 'POST',
+    }),
+
+  deleteProfile: (id: number) =>
+    requestJson<BootstrapPayload>(`/api/profiles/${encodeURIComponent(String(id))}`, {
+      method: 'DELETE',
     }),
 
   syncNow: (directory?: string) =>
@@ -140,6 +161,58 @@ export const api = {
       `/api/returns/${encodeURIComponent(id)}`,
       { method: 'DELETE' }
     ),
+
+  uploadAttachment: (returnId: string, filename: string, base64: string) =>
+    requestJson<{ attachment: ReturnAttachment; filedReturns: FiledReturn[] }>(
+      `/api/returns/${encodeURIComponent(returnId)}/attachments`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ filename, base64 }),
+      }
+    ),
+
+  deleteAttachment: (attachmentId: string) =>
+    requestJson<{ filedReturns: FiledReturn[] }>(
+      `/api/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: 'DELETE' }
+    ),
+
+  downloadAttachment: async (attachment: ReturnAttachment): Promise<void> => {
+    try {
+      const res = await fetch(`/api/attachments/${encodeURIComponent(attachment.id)}/download`, {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const contentType = res.headers.get('content-type') || '';
+        const buf = await res.arrayBuffer();
+        // Guard against proxy returning an HTML interstitial page instead of the file
+        if (buf.byteLength === attachment.sizeBytes && !contentType.includes('text/html')) {
+          saveBlobToDisk(new Blob([buf], { type: attachment.mimeType }), attachment.filename);
+          return;
+        }
+      }
+    } catch {
+      // Fall through to JSON base64 transport
+    }
+
+    const payload = await requestJson<{
+      filename: string;
+      mimeType: string;
+      sizeBytes: number;
+      base64: string;
+    }>(`/api/attachments/${encodeURIComponent(attachment.id)}/json-payload`, {
+      credentials: 'include',
+      cache: 'no-store',
+    });
+    const bytes = decodeBase64ToBytes(payload.base64);
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    saveBlobToDisk(
+      new Blob([copy], { type: payload.mimeType || attachment.mimeType }),
+      payload.filename || attachment.filename
+    );
+  },
 
   addSavingsEntry: (payload: Omit<SavingsEntry, 'id' | 'createdAt'>) =>
     requestJson<{ entry: SavingsEntry; savingsEntries: SavingsEntry[] }>('/api/savings/entries', {
@@ -229,6 +302,20 @@ export const api = {
         a.remove();
       });
   },
+
+  restoreJsonBackup: (backupObject: unknown) =>
+    requestJson<{
+      summary: {
+        profilesRestored: number;
+        returnsRestored: number;
+        savingsRestored: number;
+        targetsRestored: number;
+      };
+      bootstrap: BootstrapPayload;
+    }>('/api/import/json', {
+      method: 'POST',
+      body: JSON.stringify(backupObject),
+    }),
 
   getBuildKitInfo: () =>
     requestJson<{ available: boolean; filename: string; sizeBytes: number }>(

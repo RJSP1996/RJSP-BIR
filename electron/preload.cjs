@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   closeWindow: () => ipcRenderer.invoke('window:close'),
   selectFolder: () => ipcRenderer.invoke('dialog:select-folder'),
   openPath: (targetPath) => ipcRenderer.invoke('shell:open-path', targetPath),
+  showNotification: (payload) => ipcRenderer.invoke('notification:show', payload),
   onMaximizedChange: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const handler = (_event, value) => callback(Boolean(value));

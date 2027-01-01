@@ -13,20 +13,22 @@ import type {
   AppSettings,
   FiledReturn,
   FilingObligation,
+  ProfileSummary,
+  ReturnAttachment,
   SavingsEntry,
   SavingsTarget,
   ScanLogEntry,
-  TaxpayerProfile,
   TaxpayerClassification,
+  TaxpayerProfile,
   TaxRegime,
   VatStatus,
 } from '../shared/types.ts';
+import { deleteAttachmentFile } from './attachments.ts';
 
 const DEFAULT_DATA_DIR = process.env.RJSP_BIR_DATA_DIR
   ? path.resolve(process.env.RJSP_BIR_DATA_DIR)
   : path.resolve(process.cwd(), 'data');
 
-export const SAMPLE_EBIR_DIR = path.resolve(process.cwd(), 'ebirforms_sample', 'IAF_RDO_Copy');
 export const DB_PATH = path.join(DEFAULT_DATA_DIR, 'rjsp-bir.sqlite');
 
 let dbInstance: DatabaseSync | null = null;
@@ -35,6 +37,18 @@ function ensureDir(dir: string): void {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
+}
+
+function tableHasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  return cols.some((c) => c.name === column);
+}
+
+function tableExists(db: DatabaseSync, table: string): boolean {
+  const row = db
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`)
+    .get(table);
+  return Boolean(row);
 }
 
 export function getDb(): DatabaseSync {
@@ -48,6 +62,72 @@ export function getDb(): DatabaseSync {
   return db;
 }
 
+function createBlankProfileRow(db: DatabaseSync, partial?: Partial<TaxpayerProfile>): number {
+  const now = new Date().toISOString();
+  const defaultDir =
+    partial?.ebirDirectory !== undefined
+      ? partial.ebirDirectory.trim()
+      : fs.existsSync('C:\\eBIRForms')
+        ? 'C:\\eBIRForms'
+        : '';
+
+  const requiredForms = Array.isArray(partial?.requiredForms)
+    ? Array.from(new Set(partial.requiredForms.map((c) => normalizeFormCode(String(c))).filter(Boolean)))
+    : [];
+
+  let tin = partial?.tin ? formatTin(String(partial.tin)) : '';
+  if (tin === 'Not set') tin = '';
+
+  const branchCode = partial?.branchCode
+    ? String(partial.branchCode).replace(/\D/g, '').padStart(5, '0').slice(0, 5)
+    : '00000';
+
+  const result = db
+    .prepare(`
+      INSERT INTO profiles (
+        full_name, trade_name, tin, branch_code, rdo_code, rdo_name,
+        classification, tax_regime, vat_status, line_of_business, psic_code,
+        registration_date, street_address, barangay, city_municipality,
+        province, zip_code, email, contact_number, required_forms_json,
+        ebir_directory, auto_sync_enabled, match_tin_on_sync, updated_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?
+      )
+    `)
+    .run(
+      (partial?.fullName ?? '').trim(),
+      (partial?.tradeName ?? '').trim(),
+      tin,
+      branchCode,
+      (partial?.rdoCode ?? '').trim(),
+      (partial?.rdoName ?? '').trim(),
+      partial?.classification ?? 'Individual - Self-Employed / Professional',
+      partial?.taxRegime ?? '8_percent',
+      partial?.vatStatus ?? 'Non-VAT (8% Option)',
+      (partial?.lineOfBusiness ?? '').trim(),
+      (partial?.psicCode ?? '').trim(),
+      (partial?.registrationDate ?? '').trim(),
+      (partial?.streetAddress ?? '').trim(),
+      (partial?.barangay ?? '').trim(),
+      (partial?.cityMunicipality ?? '').trim(),
+      (partial?.province ?? '').trim(),
+      (partial?.zipCode ?? '').trim(),
+      (partial?.email ?? '').trim(),
+      (partial?.contactNumber ?? '').trim(),
+      JSON.stringify(requiredForms),
+      defaultDir,
+      partial?.autoSyncEnabled === false ? 0 : 1,
+      partial?.matchTinOnSync === false ? 0 : 1,
+      now
+    );
+
+  return Number(result.lastInsertRowid);
+}
+
 function initializeSchema(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS app_meta (
@@ -55,9 +135,9 @@ function initializeSchema(db: DatabaseSync): void {
       value TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS taxpayer_profile (
-      id INTEGER PRIMARY KEY CHECK (id = 1),
-      full_name TEXT NOT NULL,
+    CREATE TABLE IF NOT EXISTS profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      full_name TEXT NOT NULL DEFAULT '',
       trade_name TEXT NOT NULL DEFAULT '',
       tin TEXT NOT NULL DEFAULT '',
       branch_code TEXT NOT NULL DEFAULT '00000',
@@ -79,16 +159,17 @@ function initializeSchema(db: DatabaseSync): void {
       required_forms_json TEXT NOT NULL DEFAULT '[]',
       ebir_directory TEXT NOT NULL DEFAULT '',
       auto_sync_enabled INTEGER NOT NULL DEFAULT 1,
-      match_tin_on_sync INTEGER NOT NULL DEFAULT 0,
+      match_tin_on_sync INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS filed_returns (
       id TEXT PRIMARY KEY,
+      profile_id INTEGER NOT NULL DEFAULT 1,
       source_file TEXT NOT NULL,
       source_path TEXT NOT NULL,
       source_type TEXT NOT NULL,
-      file_hash TEXT NOT NULL UNIQUE,
+      file_hash TEXT NOT NULL,
       form_code TEXT NOT NULL,
       form_version TEXT NOT NULL DEFAULT 'v7.9',
       tin TEXT NOT NULL DEFAULT '',
@@ -108,16 +189,13 @@ function initializeSchema(db: DatabaseSync): void {
       amount_paid REAL NOT NULL DEFAULT 0,
       filing_status TEXT NOT NULL DEFAULT 'FILED',
       notes TEXT NOT NULL DEFAULT '',
-      synced_at TEXT NOT NULL
+      synced_at TEXT NOT NULL,
+      UNIQUE(profile_id, file_hash)
     );
-
-    CREATE INDEX IF NOT EXISTS idx_returns_form_year
-      ON filed_returns (form_code, taxable_year);
-    CREATE INDEX IF NOT EXISTS idx_returns_date_filed
-      ON filed_returns (date_filed DESC);
 
     CREATE TABLE IF NOT EXISTS savings_entries (
       id TEXT PRIMARY KEY,
+      profile_id INTEGER NOT NULL DEFAULT 1,
       entry_type TEXT NOT NULL CHECK (entry_type IN ('deposit', 'withdrawal', 'tax_payment')),
       form_code TEXT NOT NULL,
       taxable_period TEXT NOT NULL,
@@ -133,6 +211,7 @@ function initializeSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS savings_targets (
       id TEXT PRIMARY KEY,
+      profile_id INTEGER NOT NULL DEFAULT 1,
       form_code TEXT NOT NULL,
       taxable_period TEXT NOT NULL,
       due_date TEXT NOT NULL,
@@ -143,6 +222,7 @@ function initializeSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS scan_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      profile_id INTEGER NOT NULL DEFAULT 1,
       scanned_at TEXT NOT NULL,
       directory TEXT NOT NULL,
       trigger_type TEXT NOT NULL,
@@ -157,56 +237,185 @@ function initializeSchema(db: DatabaseSync): void {
     );
   `);
 
-  const existingProfile = db.prepare('SELECT id FROM taxpayer_profile WHERE id = 1').get();
-  if (!existingProfile) {
-    const now = new Date().toISOString();
-    const defaultDir = fs.existsSync('C:\\eBIRForms\\IAF_RDO_Copy')
-      ? 'C:\\eBIRForms\\IAF_RDO_Copy'
-      : '';
-
-    db.prepare(`
-      INSERT INTO taxpayer_profile (
-        id, full_name, trade_name, tin, branch_code, rdo_code, rdo_name,
-        classification, tax_regime, vat_status, line_of_business, psic_code,
-        registration_date, street_address, barangay, city_municipality,
-        province, zip_code, email, contact_number, required_forms_json,
-        ebir_directory, auto_sync_enabled, match_tin_on_sync, updated_at
-      ) VALUES (
-        1, ?, ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?, ?,
-        ?, ?, ?, ?
+  // Safe migration for existing v1 databases (single taxpayer_profile + no profile_id columns)
+  if (!tableHasColumn(db, 'filed_returns', 'profile_id')) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec(`
+      ALTER TABLE filed_returns RENAME TO filed_returns_legacy;
+      CREATE TABLE filed_returns (
+        id TEXT PRIMARY KEY,
+        profile_id INTEGER NOT NULL DEFAULT 1,
+        source_file TEXT NOT NULL,
+        source_path TEXT NOT NULL,
+        source_type TEXT NOT NULL,
+        file_hash TEXT NOT NULL,
+        form_code TEXT NOT NULL,
+        form_version TEXT NOT NULL DEFAULT 'v7.9',
+        tin TEXT NOT NULL DEFAULT '',
+        branch_code TEXT NOT NULL DEFAULT '00000',
+        taxpayer_name TEXT NOT NULL DEFAULT '',
+        return_period TEXT NOT NULL,
+        period_end_date TEXT NOT NULL,
+        taxable_year INTEGER NOT NULL,
+        date_filed TEXT NOT NULL,
+        confirmation_number TEXT NOT NULL,
+        gross_sales REAL NOT NULL DEFAULT 0,
+        taxable_income REAL NOT NULL DEFAULT 0,
+        tax_due REAL NOT NULL DEFAULT 0,
+        tax_credits REAL NOT NULL DEFAULT 0,
+        penalties REAL NOT NULL DEFAULT 0,
+        amount_payable REAL NOT NULL DEFAULT 0,
+        amount_paid REAL NOT NULL DEFAULT 0,
+        filing_status TEXT NOT NULL DEFAULT 'FILED',
+        notes TEXT NOT NULL DEFAULT '',
+        synced_at TEXT NOT NULL,
+        UNIQUE(profile_id, file_hash)
+      );
+      INSERT INTO filed_returns (
+        id, profile_id, source_file, source_path, source_type, file_hash, form_code, form_version,
+        tin, branch_code, taxpayer_name, return_period, period_end_date, taxable_year, date_filed,
+        confirmation_number, gross_sales, taxable_income, tax_due, tax_credits, penalties,
+        amount_payable, amount_paid, filing_status, notes, synced_at
       )
-    `).run(
-      '',
-      '',
-      '',
-      '00000',
-      '',
-      '',
-      'Individual - Self-Employed / Professional',
-      '8_percent',
-      'Non-VAT (8% Option)',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '',
-      '[]',
-      defaultDir,
-      1,
-      1,
-      now
-    );
+      SELECT
+        id, 1, source_file, source_path, source_type, file_hash, form_code, form_version,
+        tin, branch_code, taxpayer_name, return_period, period_end_date, taxable_year, date_filed,
+        confirmation_number, gross_sales, taxable_income, tax_due, tax_credits, penalties,
+        amount_payable, amount_paid, filing_status, notes, synced_at
+      FROM filed_returns_legacy;
+      DROP TABLE filed_returns_legacy;
+    `);
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
 
-    setMeta('using_sample_data', '0', db);
-    setMeta('initialized_at', now, db);
+  // Ensure return_attachments is created AFTER filed_returns migration so its FK always points to filed_returns
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS return_attachments (
+      id TEXT PRIMARY KEY,
+      return_id TEXT NOT NULL,
+      profile_id INTEGER NOT NULL DEFAULT 1,
+      filename TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      storage_name TEXT NOT NULL,
+      uploaded_at TEXT NOT NULL,
+      FOREIGN KEY (return_id) REFERENCES filed_returns(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_attachments_return
+      ON return_attachments (return_id);
+  `);
+
+  // Self-heal any DB where SQLite previously rewrote the FK target to filed_returns_legacy
+  const attSchema = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'return_attachments'`)
+    .get() as { sql?: string } | undefined;
+  if (attSchema?.sql && attSchema.sql.includes('filed_returns_legacy')) {
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      ALTER TABLE return_attachments RENAME TO return_attachments_broken;
+      CREATE TABLE return_attachments (
+        id TEXT PRIMARY KEY,
+        return_id TEXT NOT NULL,
+        profile_id INTEGER NOT NULL DEFAULT 1,
+        filename TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        storage_name TEXT NOT NULL,
+        uploaded_at TEXT NOT NULL,
+        FOREIGN KEY (return_id) REFERENCES filed_returns(id) ON DELETE CASCADE
+      );
+      INSERT INTO return_attachments (id, return_id, profile_id, filename, mime_type, size_bytes, storage_name, uploaded_at)
+      SELECT id, return_id, profile_id, filename, mime_type, size_bytes, storage_name, uploaded_at
+      FROM return_attachments_broken;
+      DROP TABLE return_attachments_broken;
+      CREATE INDEX IF NOT EXISTS idx_attachments_return
+        ON return_attachments (return_id);
+      PRAGMA foreign_keys = ON;
+    `);
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_returns_form_year
+      ON filed_returns (profile_id, form_code, taxable_year);
+    CREATE INDEX IF NOT EXISTS idx_returns_date_filed
+      ON filed_returns (profile_id, date_filed DESC);
+  `);
+
+  if (!tableHasColumn(db, 'savings_entries', 'profile_id')) {
+    db.exec(`ALTER TABLE savings_entries ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1;`);
+  }
+  if (!tableHasColumn(db, 'savings_targets', 'profile_id')) {
+    db.exec(`ALTER TABLE savings_targets ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1;`);
+  }
+  if (!tableHasColumn(db, 'scan_logs', 'profile_id')) {
+    db.exec(`ALTER TABLE scan_logs ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1;`);
+  }
+
+  // Migrate single taxpayer_profile row into profiles if profiles is empty
+  const profileCountRow = db.prepare('SELECT COUNT(*) as cnt FROM profiles').get() as { cnt: number };
+  if (Number(profileCountRow.cnt) === 0) {
+    if (tableExists(db, 'taxpayer_profile')) {
+      const legacy = db.prepare('SELECT * FROM taxpayer_profile WHERE id = 1').get() as
+        | Record<string, unknown>
+        | undefined;
+      if (legacy) {
+        db.prepare(`
+          INSERT INTO profiles (
+            id, full_name, trade_name, tin, branch_code, rdo_code, rdo_name,
+            classification, tax_regime, vat_status, line_of_business, psic_code,
+            registration_date, street_address, barangay, city_municipality,
+            province, zip_code, email, contact_number, required_forms_json,
+            ebir_directory, auto_sync_enabled, match_tin_on_sync, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          1,
+          String(legacy.full_name ?? ''),
+          String(legacy.trade_name ?? ''),
+          String(legacy.tin ?? ''),
+          String(legacy.branch_code ?? '00000'),
+          String(legacy.rdo_code ?? ''),
+          String(legacy.rdo_name ?? ''),
+          String(legacy.classification ?? 'Individual - Self-Employed / Professional'),
+          String(legacy.tax_regime ?? '8_percent'),
+          String(legacy.vat_status ?? 'Non-VAT (8% Option)'),
+          String(legacy.line_of_business ?? ''),
+          String(legacy.psic_code ?? ''),
+          String(legacy.registration_date ?? ''),
+          String(legacy.street_address ?? ''),
+          String(legacy.barangay ?? ''),
+          String(legacy.city_municipality ?? ''),
+          String(legacy.province ?? ''),
+          String(legacy.zip_code ?? ''),
+          String(legacy.email ?? ''),
+          String(legacy.contact_number ?? ''),
+          String(legacy.required_forms_json ?? '[]'),
+          String(legacy.ebir_directory ?? ''),
+          Number(legacy.auto_sync_enabled ?? 1),
+          Number(legacy.match_tin_on_sync ?? 1),
+          String(legacy.updated_at ?? new Date().toISOString())
+        );
+        setMeta('active_profile_id', '1', db);
+      } else {
+        const newId = createBlankProfileRow(db);
+        setMeta('active_profile_id', String(newId), db);
+      }
+    } else {
+      const newId = createBlankProfileRow(db);
+      setMeta('active_profile_id', String(newId), db);
+      setMeta('using_sample_data', '0', db);
+      setMeta('initialized_at', new Date().toISOString(), db);
+    }
+  }
+
+  // Ensure active_profile_id points to an existing profile
+  const activeRaw = getMeta('active_profile_id', db);
+  const activeId = Number(activeRaw);
+  const activeRow = Number.isFinite(activeId)
+    ? db.prepare('SELECT id FROM profiles WHERE id = ?').get(activeId)
+    : undefined;
+  if (!activeRow) {
+    const first = db.prepare('SELECT id FROM profiles ORDER BY id ASC LIMIT 1').get() as { id: number };
+    setMeta('active_profile_id', String(first.id), db);
   }
 
   const existingSettings = getMeta('settings_json', db);
@@ -217,6 +426,7 @@ function initializeSchema(db: DatabaseSync): void {
       autoWatchIntervalSec: 30,
       fiscalYearFilter: 'all',
       currencySymbol: '₱',
+      deadlineNotificationsEnabled: true,
     };
     setMeta('settings_json', JSON.stringify(defaults), db);
   }
@@ -236,6 +446,32 @@ export function setMeta(key: string, value: string, db = getDb()): void {
   `).run(key, value);
 }
 
+export function getActiveProfileId(db = getDb()): number {
+  const raw = Number(getMeta('active_profile_id', db));
+  if (Number.isFinite(raw)) {
+    const row = db.prepare('SELECT id FROM profiles WHERE id = ?').get(raw) as { id: number } | undefined;
+    if (row) return row.id;
+  }
+  const first = db.prepare('SELECT id FROM profiles ORDER BY id ASC LIMIT 1').get() as
+    | { id: number }
+    | undefined;
+  if (first) {
+    setMeta('active_profile_id', String(first.id), db);
+    return first.id;
+  }
+  const created = createBlankProfileRow(db);
+  setMeta('active_profile_id', String(created), db);
+  return created;
+}
+
+export function setActiveProfileId(id: number): boolean {
+  const db = getDb();
+  const row = db.prepare('SELECT id FROM profiles WHERE id = ?').get(id) as { id: number } | undefined;
+  if (!row) return false;
+  setMeta('active_profile_id', String(row.id), db);
+  return true;
+}
+
 export function getSettings(): AppSettings {
   const raw = getMeta('settings_json');
   const defaults: AppSettings = {
@@ -244,15 +480,17 @@ export function getSettings(): AppSettings {
     autoWatchIntervalSec: 30,
     fiscalYearFilter: 'all',
     currencySymbol: '₱',
+    deadlineNotificationsEnabled: true,
   };
   if (!raw) return defaults;
   try {
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
     const allowedThemes: AccentTheme[] = ['emerald', 'steel', 'amber', 'slate'];
     return {
-      accentTheme: parsed.accentTheme && allowedThemes.includes(parsed.accentTheme)
-        ? parsed.accentTheme
-        : 'emerald',
+      accentTheme:
+        parsed.accentTheme && allowedThemes.includes(parsed.accentTheme)
+          ? parsed.accentTheme
+          : 'emerald',
       compactTables: Boolean(parsed.compactTables),
       autoWatchIntervalSec: Number.isFinite(parsed.autoWatchIntervalSec)
         ? Math.max(10, Math.min(300, Number(parsed.autoWatchIntervalSec)))
@@ -261,9 +499,14 @@ export function getSettings(): AppSettings {
         parsed.fiscalYearFilter === 'all' || typeof parsed.fiscalYearFilter === 'number'
           ? parsed.fiscalYearFilter
           : 'all',
-      currencySymbol: typeof parsed.currencySymbol === 'string' && parsed.currencySymbol.trim()
-        ? parsed.currencySymbol.trim().slice(0, 4)
-        : '₱',
+      currencySymbol:
+        typeof parsed.currencySymbol === 'string' && parsed.currencySymbol.trim()
+          ? parsed.currencySymbol.trim().slice(0, 4)
+          : '₱',
+      deadlineNotificationsEnabled:
+        parsed.deadlineNotificationsEnabled !== undefined
+          ? Boolean(parsed.deadlineNotificationsEnabled)
+          : true,
     };
   } catch {
     return defaults;
@@ -277,9 +520,7 @@ export function saveSettings(next: Partial<AppSettings>): AppSettings {
   return getSettings();
 }
 
-export function getProfile(): TaxpayerProfile {
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM taxpayer_profile WHERE id = 1').get() as Record<string, unknown>;
+function mapProfileRow(row: Record<string, unknown>): TaxpayerProfile {
   let requiredForms: string[] = [];
   try {
     const parsed = JSON.parse(String(row.required_forms_json || '[]'));
@@ -291,7 +532,7 @@ export function getProfile(): TaxpayerProfile {
   }
 
   return {
-    id: 1,
+    id: Number(row.id),
     fullName: String(row.full_name ?? ''),
     tradeName: String(row.trade_name ?? ''),
     tin: String(row.tin ?? ''),
@@ -319,15 +560,90 @@ export function getProfile(): TaxpayerProfile {
   };
 }
 
-export function updateProfile(patch: Partial<TaxpayerProfile>): TaxpayerProfile {
+export function listProfiles(): ProfileSummary[] {
   const db = getDb();
-  const current = getProfile();
+  const rows = db.prepare('SELECT * FROM profiles ORDER BY id ASC').all() as Record<string, unknown>[];
+  return rows.map((r) => ({
+    id: Number(r.id),
+    fullName: String(r.full_name ?? ''),
+    tradeName: String(r.trade_name ?? ''),
+    tin: String(r.tin ?? ''),
+    branchCode: String(r.branch_code ?? '00000'),
+    rdoCode: String(r.rdo_code ?? ''),
+    rdoName: String(r.rdo_name ?? ''),
+    updatedAt: String(r.updated_at ?? ''),
+  }));
+}
+
+export function getProfile(profileId?: number): TaxpayerProfile {
+  const db = getDb();
+  const id = profileId ?? getActiveProfileId(db);
+  const row = db.prepare('SELECT * FROM profiles WHERE id = ?').get(id) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) {
+    const fallbackId = getActiveProfileId(db);
+    const fallbackRow = db.prepare('SELECT * FROM profiles WHERE id = ?').get(fallbackId) as Record<
+      string,
+      unknown
+    >;
+    return mapProfileRow(fallbackRow);
+  }
+  return mapProfileRow(row);
+}
+
+export function createProfile(partial?: Partial<TaxpayerProfile>): TaxpayerProfile {
+  const db = getDb();
+  const id = createBlankProfileRow(db, partial);
+  setMeta('active_profile_id', String(id), db);
+  return getProfile(id);
+}
+
+export function deleteProfile(id: number): boolean {
+  const db = getDb();
+  const existing = db.prepare('SELECT id FROM profiles WHERE id = ?').get(id) as
+    | { id: number }
+    | undefined;
+  if (!existing) return false;
+
+  // Delete attachment files on disk for this profile
+  const attachments = db
+    .prepare('SELECT storage_name FROM return_attachments WHERE profile_id = ?')
+    .all(id) as { storage_name: string }[];
+  for (const att of attachments) {
+    deleteAttachmentFile(att.storage_name);
+  }
+
+  db.prepare('DELETE FROM return_attachments WHERE profile_id = ?').run(id);
+  db.prepare('DELETE FROM filed_returns WHERE profile_id = ?').run(id);
+  db.prepare('DELETE FROM savings_entries WHERE profile_id = ?').run(id);
+  db.prepare('DELETE FROM savings_targets WHERE profile_id = ?').run(id);
+  db.prepare('DELETE FROM scan_logs WHERE profile_id = ?').run(id);
+  db.prepare('DELETE FROM profiles WHERE id = ?').run(id);
+
+  // Ensure at least one clean blank profile always remains
+  const remaining = db.prepare('SELECT id FROM profiles ORDER BY id ASC LIMIT 1').get() as
+    | { id: number }
+    | undefined;
+  if (remaining) {
+    setMeta('active_profile_id', String(remaining.id), db);
+  } else {
+    const newId = createBlankProfileRow(db);
+    setMeta('active_profile_id', String(newId), db);
+  }
+  return true;
+}
+
+export function updateProfile(patch: Partial<TaxpayerProfile>, profileId?: number): TaxpayerProfile {
+  const db = getDb();
+  const targetId = profileId ?? getActiveProfileId(db);
+  const current = getProfile(targetId);
   const now = new Date().toISOString();
 
   const merged: TaxpayerProfile = {
     ...current,
     ...patch,
-    id: 1,
+    id: targetId,
     requiredForms: Array.isArray(patch.requiredForms)
       ? Array.from(new Set(patch.requiredForms.map((c) => normalizeFormCode(String(c))).filter(Boolean)))
       : current.requiredForms,
@@ -342,13 +658,13 @@ export function updateProfile(patch: Partial<TaxpayerProfile>): TaxpayerProfile 
   if (merged.tin === 'Not set') merged.tin = '';
 
   db.prepare(`
-    UPDATE taxpayer_profile SET
+    UPDATE profiles SET
       full_name = ?, trade_name = ?, tin = ?, branch_code = ?, rdo_code = ?, rdo_name = ?,
       classification = ?, tax_regime = ?, vat_status = ?, line_of_business = ?, psic_code = ?,
       registration_date = ?, street_address = ?, barangay = ?, city_municipality = ?,
       province = ?, zip_code = ?, email = ?, contact_number = ?, required_forms_json = ?,
       ebir_directory = ?, auto_sync_enabled = ?, match_tin_on_sync = ?, updated_at = ?
-    WHERE id = 1
+    WHERE id = ?
   `).run(
     merged.fullName.trim(),
     merged.tradeName.trim(),
@@ -373,60 +689,153 @@ export function updateProfile(patch: Partial<TaxpayerProfile>): TaxpayerProfile 
     merged.ebirDirectory.trim(),
     merged.autoSyncEnabled ? 1 : 0,
     merged.matchTinOnSync ? 1 : 0,
-    now
+    now,
+    targetId
   );
 
-  return getProfile();
+  return getProfile(targetId);
 }
 
-export function listFiledReturns(): FiledReturn[] {
+export function listAttachmentsForProfile(profileId?: number): Map<string, ReturnAttachment[]> {
   const db = getDb();
+  const id = profileId ?? getActiveProfileId(db);
+  const rows = db
+    .prepare(
+      `SELECT id, return_id, filename, mime_type, size_bytes, uploaded_at
+       FROM return_attachments WHERE profile_id = ? ORDER BY uploaded_at DESC`
+    )
+    .all(id) as Record<string, unknown>[];
+
+  const map = new Map<string, ReturnAttachment[]>();
+  for (const r of rows) {
+    const returnId = String(r.return_id);
+    const list = map.get(returnId) ?? [];
+    list.push({
+      id: String(r.id),
+      returnId,
+      filename: String(r.filename),
+      mimeType: String(r.mime_type),
+      sizeBytes: Number(r.size_bytes),
+      uploadedAt: String(r.uploaded_at),
+    });
+    map.set(returnId, list);
+  }
+  return map;
+}
+
+export function addAttachmentRecord(input: {
+  returnId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  storageName: string;
+}): ReturnAttachment | null {
+  const db = getDb();
+  const ret = db
+    .prepare('SELECT id, profile_id FROM filed_returns WHERE id = ?')
+    .get(input.returnId) as { id: string; profile_id: number } | undefined;
+  if (!ret) return null;
+
+  const id = `att_${crypto.randomUUID()}`;
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO return_attachments (id, return_id, profile_id, filename, mime_type, size_bytes, storage_name, uploaded_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, ret.id, ret.profile_id, input.filename, input.mimeType, input.sizeBytes, input.storageName, now);
+
+  return {
+    id,
+    returnId: ret.id,
+    filename: input.filename,
+    mimeType: input.mimeType,
+    sizeBytes: input.sizeBytes,
+    uploadedAt: now,
+  };
+}
+
+export function getAttachmentRecord(
+  attachmentId: string
+): { id: string; returnId: string; filename: string; mimeType: string; sizeBytes: number; storageName: string } | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM return_attachments WHERE id = ?')
+    .get(attachmentId) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    returnId: String(row.return_id),
+    filename: String(row.filename),
+    mimeType: String(row.mime_type),
+    sizeBytes: Number(row.size_bytes),
+    storageName: String(row.storage_name),
+  };
+}
+
+export function deleteAttachmentRecord(attachmentId: string): boolean {
+  const db = getDb();
+  const existing = getAttachmentRecord(attachmentId);
+  if (!existing) return false;
+  deleteAttachmentFile(existing.storageName);
+  const res = db.prepare('DELETE FROM return_attachments WHERE id = ?').run(attachmentId);
+  return Number(res.changes) > 0;
+}
+
+export function listFiledReturns(profileId?: number): FiledReturn[] {
+  const db = getDb();
+  const targetProfileId = profileId ?? getActiveProfileId(db);
+  const attMap = listAttachmentsForProfile(targetProfileId);
   const rows = db
     .prepare(
       `SELECT * FROM filed_returns
-       WHERE filing_status = 'FILED'
+       WHERE profile_id = ? AND filing_status = 'FILED'
        ORDER BY date_filed DESC, period_end_date DESC`
     )
-    .all() as Record<string, unknown>[];
+    .all(targetProfileId) as Record<string, unknown>[];
 
-  return rows.map((r) => ({
-    id: String(r.id),
-    sourceFile: String(r.source_file),
-    sourcePath: String(r.source_path),
-    sourceType: String(r.source_type) as FiledReturn['sourceType'],
-    fileHash: String(r.file_hash),
-    formCode: String(r.form_code),
-    formVersion: String(r.form_version),
-    tin: String(r.tin),
-    branchCode: String(r.branch_code),
-    taxpayerName: String(r.taxpayer_name),
-    returnPeriod: String(r.return_period),
-    periodEndDate: String(r.period_end_date),
-    taxableYear: Number(r.taxable_year),
-    dateFiled: String(r.date_filed),
-    confirmationNumber: String(r.confirmation_number),
-    grossSales: Number(r.gross_sales),
-    taxableIncome: Number(r.taxable_income),
-    taxDue: Number(r.tax_due),
-    taxCredits: Number(r.tax_credits),
-    penalties: Number(r.penalties),
-    amountPayable: Number(r.amount_payable),
-    amountPaid: Number(r.amount_paid),
-    filingStatus: 'FILED',
-    notes: String(r.notes),
-    syncedAt: String(r.synced_at),
-  }));
+  return rows.map((r) => {
+    const id = String(r.id);
+    return {
+      id,
+      sourceFile: String(r.source_file),
+      sourcePath: String(r.source_path),
+      sourceType: String(r.source_type) as FiledReturn['sourceType'],
+      fileHash: String(r.file_hash),
+      formCode: String(r.form_code),
+      formVersion: String(r.form_version),
+      tin: String(r.tin),
+      branchCode: String(r.branch_code),
+      taxpayerName: String(r.taxpayer_name),
+      returnPeriod: String(r.return_period),
+      periodEndDate: String(r.period_end_date),
+      taxableYear: Number(r.taxable_year),
+      dateFiled: String(r.date_filed),
+      confirmationNumber: String(r.confirmation_number),
+      grossSales: Number(r.gross_sales),
+      taxableIncome: Number(r.taxable_income),
+      taxDue: Number(r.tax_due),
+      taxCredits: Number(r.tax_credits),
+      penalties: Number(r.penalties),
+      amountPayable: Number(r.amount_payable),
+      amountPaid: Number(r.amount_paid),
+      filingStatus: 'FILED',
+      notes: String(r.notes),
+      syncedAt: String(r.synced_at),
+      attachments: attMap.get(id) ?? [],
+    };
+  });
 }
 
 export function upsertFiledReturn(
-  record: Omit<FiledReturn, 'id' | 'syncedAt'>
+  record: Omit<FiledReturn, 'id' | 'syncedAt' | 'attachments'>,
+  profileId?: number
 ): 'inserted' | 'updated' {
   const db = getDb();
+  const targetProfileId = profileId ?? getActiveProfileId(db);
   const now = new Date().toISOString();
 
   const existing = db
-    .prepare('SELECT id FROM filed_returns WHERE file_hash = ?')
-    .get(record.fileHash) as { id: string } | undefined;
+    .prepare('SELECT id FROM filed_returns WHERE profile_id = ? AND file_hash = ?')
+    .get(targetProfileId, record.fileHash) as { id: string } | undefined;
 
   if (existing) {
     db.prepare(`
@@ -436,7 +845,7 @@ export function upsertFiledReturn(
         period_end_date = ?, taxable_year = ?, date_filed = ?, confirmation_number = ?,
         gross_sales = ?, taxable_income = ?, tax_due = ?, tax_credits = ?,
         penalties = ?, amount_payable = ?, amount_paid = ?, notes = ?, synced_at = ?
-      WHERE id = ?
+      WHERE id = ? AND profile_id = ?
     `).run(
       record.sourceFile,
       record.sourcePath,
@@ -459,7 +868,8 @@ export function upsertFiledReturn(
       record.amountPaid,
       record.notes,
       now,
-      existing.id
+      existing.id,
+      targetProfileId
     );
     return 'updated';
   }
@@ -467,13 +877,14 @@ export function upsertFiledReturn(
   const id = `ret_${crypto.randomUUID()}`;
   db.prepare(`
     INSERT INTO filed_returns (
-      id, source_file, source_path, source_type, file_hash, form_code, form_version,
+      id, profile_id, source_file, source_path, source_type, file_hash, form_code, form_version,
       tin, branch_code, taxpayer_name, return_period, period_end_date, taxable_year,
       date_filed, confirmation_number, gross_sales, taxable_income, tax_due, tax_credits,
       penalties, amount_payable, amount_paid, filing_status, notes, synced_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'FILED', ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'FILED', ?, ?)
   `).run(
     id,
+    targetProfileId,
     record.sourceFile,
     record.sourcePath,
     record.sourceType,
@@ -503,15 +914,28 @@ export function upsertFiledReturn(
 
 export function deleteFiledReturn(id: string): boolean {
   const db = getDb();
-  const res = db.prepare('DELETE FROM filed_returns WHERE id = ?').run(id);
+  const profileId = getActiveProfileId(db);
+  const atts = db
+    .prepare('SELECT storage_name FROM return_attachments WHERE return_id = ? AND profile_id = ?')
+    .all(id, profileId) as { storage_name: string }[];
+  for (const att of atts) {
+    deleteAttachmentFile(att.storage_name);
+  }
+  db.prepare('DELETE FROM return_attachments WHERE return_id = ? AND profile_id = ?').run(id, profileId);
+  const res = db
+    .prepare('DELETE FROM filed_returns WHERE id = ? AND profile_id = ?')
+    .run(id, profileId);
   return Number(res.changes) > 0;
 }
 
-export function listSavingsEntries(): SavingsEntry[] {
+export function listSavingsEntries(profileId?: number): SavingsEntry[] {
   const db = getDb();
+  const targetProfileId = profileId ?? getActiveProfileId(db);
   const rows = db
-    .prepare('SELECT * FROM savings_entries ORDER BY entry_date DESC, created_at DESC')
-    .all() as Record<string, unknown>[];
+    .prepare(
+      'SELECT * FROM savings_entries WHERE profile_id = ? ORDER BY entry_date DESC, created_at DESC'
+    )
+    .all(targetProfileId) as Record<string, unknown>[];
 
   return rows.map((r) => ({
     id: String(r.id),
@@ -526,16 +950,21 @@ export function listSavingsEntries(): SavingsEntry[] {
   }));
 }
 
-export function addSavingsEntry(input: Omit<SavingsEntry, 'id' | 'createdAt'>): SavingsEntry {
+export function addSavingsEntry(
+  input: Omit<SavingsEntry, 'id' | 'createdAt'>,
+  profileId?: number
+): SavingsEntry {
   const db = getDb();
+  const targetProfileId = profileId ?? getActiveProfileId(db);
   const id = `sav_${crypto.randomUUID()}`;
   const now = new Date().toISOString();
   db.prepare(`
     INSERT INTO savings_entries (
-      id, entry_type, form_code, taxable_period, amount, entry_date, reference, notes, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      id, profile_id, entry_type, form_code, taxable_period, amount, entry_date, reference, notes, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
+    targetProfileId,
     input.entryType,
     normalizeFormCode(input.formCode),
     input.taxablePeriod.trim(),
@@ -558,16 +987,18 @@ export function updateSavingsEntry(
   patch: Partial<Omit<SavingsEntry, 'id' | 'createdAt'>>
 ): SavingsEntry | null {
   const db = getDb();
-  const existing = db.prepare('SELECT * FROM savings_entries WHERE id = ?').get(id) as
-    | Record<string, unknown>
-    | undefined;
+  const profileId = getActiveProfileId(db);
+  const existing = db
+    .prepare('SELECT * FROM savings_entries WHERE id = ? AND profile_id = ?')
+    .get(id, profileId) as Record<string, unknown> | undefined;
   if (!existing) return null;
 
   const next = {
     entryType: (patch.entryType ?? String(existing.entry_type)) as SavingsEntry['entryType'],
     formCode: normalizeFormCode(patch.formCode ?? String(existing.form_code)),
     taxablePeriod: (patch.taxablePeriod ?? String(existing.taxable_period)).trim(),
-    amount: patch.amount !== undefined ? Math.max(0, Number(patch.amount) || 0) : Number(existing.amount),
+    amount:
+      patch.amount !== undefined ? Math.max(0, Number(patch.amount) || 0) : Number(existing.amount),
     entryDate: (patch.entryDate ?? String(existing.entry_date)).trim(),
     reference: (patch.reference ?? String(existing.reference)).trim(),
     notes: (patch.notes ?? String(existing.notes)).trim(),
@@ -576,7 +1007,7 @@ export function updateSavingsEntry(
   db.prepare(`
     UPDATE savings_entries
     SET entry_type = ?, form_code = ?, taxable_period = ?, amount = ?, entry_date = ?, reference = ?, notes = ?
-    WHERE id = ?
+    WHERE id = ? AND profile_id = ?
   `).run(
     next.entryType,
     next.formCode,
@@ -585,7 +1016,8 @@ export function updateSavingsEntry(
     next.entryDate,
     next.reference,
     next.notes,
-    id
+    id,
+    profileId
   );
 
   return {
@@ -597,15 +1029,19 @@ export function updateSavingsEntry(
 
 export function deleteSavingsEntry(id: string): boolean {
   const db = getDb();
-  const res = db.prepare('DELETE FROM savings_entries WHERE id = ?').run(id);
+  const profileId = getActiveProfileId(db);
+  const res = db
+    .prepare('DELETE FROM savings_entries WHERE id = ? AND profile_id = ?')
+    .run(id, profileId);
   return Number(res.changes) > 0;
 }
 
-export function listSavingsTargets(): SavingsTarget[] {
+export function listSavingsTargets(profileId?: number): SavingsTarget[] {
   const db = getDb();
+  const targetProfileId = profileId ?? getActiveProfileId(db);
   const rows = db
-    .prepare('SELECT * FROM savings_targets ORDER BY due_date ASC')
-    .all() as Record<string, unknown>[];
+    .prepare('SELECT * FROM savings_targets WHERE profile_id = ? ORDER BY due_date ASC')
+    .all(targetProfileId) as Record<string, unknown>[];
   return rows.map((r) => ({
     id: String(r.id),
     formCode: String(r.form_code),
@@ -617,23 +1053,27 @@ export function listSavingsTargets(): SavingsTarget[] {
   }));
 }
 
-export function upsertSavingsTarget(input: {
-  id?: string;
-  formCode: string;
-  taxablePeriod: string;
-  dueDate: string;
-  targetAmount: number;
-  notes?: string;
-}): SavingsTarget {
+export function upsertSavingsTarget(
+  input: {
+    id?: string;
+    formCode: string;
+    taxablePeriod: string;
+    dueDate: string;
+    targetAmount: number;
+    notes?: string;
+  },
+  profileId?: number
+): SavingsTarget {
   const db = getDb();
+  const targetProfileId = profileId ?? getActiveProfileId(db);
   const now = new Date().toISOString();
   const id = input.id || `tgt_${crypto.randomUUID()}`;
   const normalizedCode = normalizeFormCode(input.formCode);
   const amount = Math.max(0, Number(input.targetAmount) || 0);
 
   db.prepare(`
-    INSERT INTO savings_targets (id, form_code, taxable_period, due_date, target_amount, notes, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO savings_targets (id, profile_id, form_code, taxable_period, due_date, target_amount, notes, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       form_code = excluded.form_code,
       taxable_period = excluded.taxable_period,
@@ -641,7 +1081,16 @@ export function upsertSavingsTarget(input: {
       target_amount = excluded.target_amount,
       notes = excluded.notes,
       updated_at = excluded.updated_at
-  `).run(id, normalizedCode, input.taxablePeriod.trim(), input.dueDate.trim(), amount, (input.notes ?? '').trim(), now);
+  `).run(
+    id,
+    targetProfileId,
+    normalizedCode,
+    input.taxablePeriod.trim(),
+    input.dueDate.trim(),
+    amount,
+    (input.notes ?? '').trim(),
+    now
+  );
 
   return {
     id,
@@ -656,39 +1105,47 @@ export function upsertSavingsTarget(input: {
 
 export function deleteSavingsTarget(id: string): boolean {
   const db = getDb();
-  const res = db.prepare('DELETE FROM savings_targets WHERE id = ?').run(id);
+  const profileId = getActiveProfileId(db);
+  const res = db
+    .prepare('DELETE FROM savings_targets WHERE id = ? AND profile_id = ?')
+    .run(id, profileId);
   return Number(res.changes) > 0;
 }
 
 export function addScanLog(entry: Omit<ScanLogEntry, 'id' | 'scannedAt'>): ScanLogEntry {
   const db = getDb();
+  const profileId = getActiveProfileId(db);
   const now = new Date().toISOString();
-  const result = db.prepare(`
-    INSERT INTO scan_logs (
-      scanned_at, directory, trigger_type, total_files_found,
-      filed_imported, filed_updated, drafts_excluded,
-      non_matching_tin_excluded, invalid_skipped, status, message
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    now,
-    entry.directory,
-    entry.trigger,
-    entry.totalFilesFound,
-    entry.filedImported,
-    entry.filedUpdated,
-    entry.draftsExcluded,
-    entry.nonMatchingTinExcluded,
-    entry.invalidSkipped,
-    entry.status,
-    entry.message
-  );
+  const result = db
+    .prepare(`
+      INSERT INTO scan_logs (
+        profile_id, scanned_at, directory, trigger_type, total_files_found,
+        filed_imported, filed_updated, drafts_excluded,
+        non_matching_tin_excluded, invalid_skipped, status, message
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `)
+    .run(
+      profileId,
+      now,
+      entry.directory,
+      entry.trigger,
+      entry.totalFilesFound,
+      entry.filedImported,
+      entry.filedUpdated,
+      entry.draftsExcluded,
+      entry.nonMatchingTinExcluded,
+      entry.invalidSkipped,
+      entry.status,
+      entry.message
+    );
 
-  // Keep scan logs lean for long-running desktop sessions
-  db.exec(`
-    DELETE FROM scan_logs WHERE id NOT IN (
-      SELECT id FROM scan_logs ORDER BY id DESC LIMIT 100
+  // Keep scan logs lean per profile
+  db.prepare(`
+    DELETE FROM scan_logs
+    WHERE profile_id = ? AND id NOT IN (
+      SELECT id FROM scan_logs WHERE profile_id = ? ORDER BY id DESC LIMIT 100
     )
-  `);
+  `).run(profileId, profileId);
 
   return {
     ...entry,
@@ -697,12 +1154,13 @@ export function addScanLog(entry: Omit<ScanLogEntry, 'id' | 'scannedAt'>): ScanL
   };
 }
 
-export function listScanLogs(limit = 20): ScanLogEntry[] {
+export function listScanLogs(limit = 20, profileId?: number): ScanLogEntry[] {
   const db = getDb();
+  const targetProfileId = profileId ?? getActiveProfileId(db);
   const safeLimit = Math.max(1, Math.min(100, limit));
   const rows = db
-    .prepare('SELECT * FROM scan_logs ORDER BY id DESC LIMIT ?')
-    .all(safeLimit) as Record<string, unknown>[];
+    .prepare('SELECT * FROM scan_logs WHERE profile_id = ? ORDER BY id DESC LIMIT ?')
+    .all(targetProfileId, safeLimit) as Record<string, unknown>[];
 
   return rows.map((r) => ({
     id: Number(r.id),
@@ -720,34 +1178,320 @@ export function listScanLogs(limit = 20): ScanLogEntry[] {
   }));
 }
 
-export function getObligationsForCurrentState(): FilingObligation[] {
-  const profile = getProfile();
-  const returns = listFiledReturns();
+export function getObligationsForCurrentState(profileId?: number): FilingObligation[] {
+  const profile = getProfile(profileId);
+  const returns = listFiledReturns(profile.id);
   return computeUpcomingObligations(profile.requiredForms, returns);
 }
 
-export function clearTransactionalData(): void {
+export function clearTransactionalData(profileId?: number): void {
   const db = getDb();
-  db.exec(`
-    DELETE FROM filed_returns;
-    DELETE FROM savings_entries;
-    DELETE FROM savings_targets;
-    DELETE FROM scan_logs;
-  `);
+  const id = profileId ?? getActiveProfileId(db);
+  const atts = db
+    .prepare('SELECT storage_name FROM return_attachments WHERE profile_id = ?')
+    .all(id) as { storage_name: string }[];
+  for (const att of atts) {
+    deleteAttachmentFile(att.storage_name);
+  }
+  db.prepare('DELETE FROM return_attachments WHERE profile_id = ?').run(id);
+  db.prepare('DELETE FROM filed_returns WHERE profile_id = ?').run(id);
+  db.prepare('DELETE FROM savings_entries WHERE profile_id = ?').run(id);
+  db.prepare('DELETE FROM savings_targets WHERE profile_id = ?').run(id);
+  db.prepare('DELETE FROM scan_logs WHERE profile_id = ?').run(id);
   setMeta('using_sample_data', '0');
 }
 
 export function resetProfileAndData(): void {
   const db = getDb();
+  const id = getActiveProfileId(db);
   const now = new Date().toISOString();
-  clearTransactionalData();
+  clearTransactionalData(id);
   db.prepare(`
-    UPDATE taxpayer_profile SET
+    UPDATE profiles SET
       full_name = '', trade_name = '', tin = '', branch_code = '00000',
       rdo_code = '', rdo_name = '', line_of_business = '', psic_code = '',
       registration_date = '', street_address = '', barangay = '',
       city_municipality = '', province = '', zip_code = '', email = '',
       contact_number = '', required_forms_json = '[]', updated_at = ?
-    WHERE id = 1
-  `).run(now);
+    WHERE id = ?
+  `).run(now, id);
+}
+
+export function exportFullBackup() {
+  const db = getDb();
+  const profileRows = db.prepare('SELECT * FROM profiles ORDER BY id ASC').all() as Record<
+    string,
+    unknown
+  >[];
+  const returnRows = db
+    .prepare("SELECT * FROM filed_returns WHERE filing_status = 'FILED' ORDER BY date_filed DESC")
+    .all() as Record<string, unknown>[];
+  const entryRows = db.prepare('SELECT * FROM savings_entries ORDER BY entry_date DESC').all() as Record<
+    string,
+    unknown
+  >[];
+  const targetRows = db.prepare('SELECT * FROM savings_targets ORDER BY due_date ASC').all() as Record<
+    string,
+    unknown
+  >[];
+
+  return {
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    application: 'RJSP BIR',
+    author: 'Rodney Jan S. Parian',
+    activeProfileId: getActiveProfileId(db),
+    settings: getSettings(),
+    profiles: profileRows.map(mapProfileRow),
+    filedReturns: returnRows.map((r) => ({
+      id: String(r.id),
+      profileId: Number(r.profile_id),
+      sourceFile: String(r.source_file),
+      sourcePath: String(r.source_path),
+      sourceType: String(r.source_type) as FiledReturn['sourceType'],
+      fileHash: String(r.file_hash),
+      formCode: String(r.form_code),
+      formVersion: String(r.form_version),
+      tin: String(r.tin),
+      branchCode: String(r.branch_code),
+      taxpayerName: String(r.taxpayer_name),
+      returnPeriod: String(r.return_period),
+      periodEndDate: String(r.period_end_date),
+      taxableYear: Number(r.taxable_year),
+      dateFiled: String(r.date_filed),
+      confirmationNumber: String(r.confirmation_number),
+      grossSales: Number(r.gross_sales),
+      taxableIncome: Number(r.taxable_income),
+      taxDue: Number(r.tax_due),
+      taxCredits: Number(r.tax_credits),
+      penalties: Number(r.penalties),
+      amountPayable: Number(r.amount_payable),
+      amountPaid: Number(r.amount_paid),
+      filingStatus: 'FILED' as const,
+      notes: String(r.notes),
+      syncedAt: String(r.synced_at),
+    })),
+    savingsEntries: entryRows.map((r) => ({
+      id: String(r.id),
+      profileId: Number(r.profile_id),
+      entryType: String(r.entry_type) as SavingsEntry['entryType'],
+      formCode: String(r.form_code),
+      taxablePeriod: String(r.taxable_period),
+      amount: Number(r.amount),
+      entryDate: String(r.entry_date),
+      reference: String(r.reference),
+      notes: String(r.notes),
+      createdAt: String(r.created_at),
+    })),
+    savingsTargets: targetRows.map((r) => ({
+      id: String(r.id),
+      profileId: Number(r.profile_id),
+      formCode: String(r.form_code),
+      taxablePeriod: String(r.taxable_period),
+      dueDate: String(r.due_date),
+      targetAmount: Number(r.target_amount),
+      notes: String(r.notes),
+      updatedAt: String(r.updated_at),
+    })),
+  };
+}
+
+export function importFullBackup(payload: unknown): {
+  profilesRestored: number;
+  returnsRestored: number;
+  savingsRestored: number;
+  targetsRestored: number;
+} {
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Backup file must be a valid JSON object.');
+  }
+  const obj = payload as Record<string, unknown>;
+  const rawProfiles: unknown[] = Array.isArray(obj.profiles)
+    ? obj.profiles
+    : obj.profile && typeof obj.profile === 'object'
+      ? [obj.profile]
+      : [];
+
+  if (rawProfiles.length === 0) {
+    throw new Error('Backup file contains no taxpayer profiles.');
+  }
+
+  const db = getDb();
+  const now = new Date().toISOString();
+  const oldToNewProfileId = new Map<number, number>();
+  let returnsRestored = 0;
+  let savingsRestored = 0;
+  let targetsRestored = 0;
+
+  db.exec('BEGIN TRANSACTION;');
+  try {
+    // Clean existing records (keep attachment files untouched unless overwritten)
+    const oldAtts = db.prepare('SELECT storage_name FROM return_attachments').all() as {
+      storage_name: string;
+    }[];
+    db.exec(`
+      DELETE FROM return_attachments;
+      DELETE FROM filed_returns;
+      DELETE FROM savings_entries;
+      DELETE FROM savings_targets;
+      DELETE FROM scan_logs;
+      DELETE FROM profiles;
+    `);
+
+    for (const rawP of rawProfiles) {
+      if (!rawP || typeof rawP !== 'object') continue;
+      const p = rawP as Record<string, unknown>;
+      const oldId = Number(p.id) || 1;
+      const newId = createBlankProfileRow(db, {
+        fullName: String(p.fullName ?? ''),
+        tradeName: String(p.tradeName ?? ''),
+        tin: String(p.tin ?? ''),
+        branchCode: String(p.branchCode ?? '00000'),
+        rdoCode: String(p.rdoCode ?? ''),
+        rdoName: String(p.rdoName ?? ''),
+        classification: (p.classification as TaxpayerClassification) ?? 'Individual - Self-Employed / Professional',
+        taxRegime: (p.taxRegime as TaxRegime) ?? '8_percent',
+        vatStatus: (p.vatStatus as VatStatus) ?? 'Non-VAT (8% Option)',
+        lineOfBusiness: String(p.lineOfBusiness ?? ''),
+        psicCode: String(p.psicCode ?? ''),
+        registrationDate: String(p.registrationDate ?? ''),
+        streetAddress: String(p.streetAddress ?? ''),
+        barangay: String(p.barangay ?? ''),
+        cityMunicipality: String(p.cityMunicipality ?? ''),
+        province: String(p.province ?? ''),
+        zipCode: String(p.zipCode ?? ''),
+        email: String(p.email ?? ''),
+        contactNumber: String(p.contactNumber ?? ''),
+        requiredForms: Array.isArray(p.requiredForms) ? p.requiredForms.map(String) : [],
+        ebirDirectory: String(p.ebirDirectory ?? ''),
+        autoSyncEnabled: p.autoSyncEnabled !== false,
+        matchTinOnSync: p.matchTinOnSync !== false,
+      });
+      oldToNewProfileId.set(oldId, newId);
+    }
+
+    if (oldToNewProfileId.size === 0) {
+      throw new Error('No valid taxpayer profiles found in backup.');
+    }
+
+    const defaultProfileId = Array.from(oldToNewProfileId.values())[0];
+    const resolvePid = (raw: unknown) => oldToNewProfileId.get(Number(raw)) ?? defaultProfileId;
+
+    const rawReturns = Array.isArray(obj.filedReturns) ? obj.filedReturns : [];
+    for (const rawR of rawReturns) {
+      if (!rawR || typeof rawR !== 'object') continue;
+      const r = rawR as Record<string, unknown>;
+      // Strictly restore only confirmed filed returns
+      if (r.filingStatus && String(r.filingStatus).toUpperCase() !== 'FILED') continue;
+      const formCode = normalizeFormCode(String(r.formCode || ''));
+      const returnPeriod = String(r.returnPeriod || '').trim();
+      const dateFiled = String(r.dateFiled || '').trim();
+      const confirmationNumber = String(r.confirmationNumber || '').trim();
+      if (!formCode || !returnPeriod || !dateFiled || !confirmationNumber) continue;
+
+      const pid = resolvePid(r.profileId);
+      const fileHash =
+        typeof r.fileHash === 'string' && r.fileHash
+          ? r.fileHash
+          : crypto
+              .createHash('sha256')
+              .update(`restore:${formCode}:${returnPeriod}:${confirmationNumber}:${dateFiled}`)
+              .digest('hex');
+
+      upsertFiledReturn(
+        {
+          sourceFile: String(r.sourceFile || 'Restored Backup'),
+          sourcePath: String(r.sourcePath || 'backup://restore'),
+          sourceType: r.sourceType === 'ebirforms_xml' ? 'ebirforms_xml' : 'manual_entry',
+          fileHash,
+          formCode,
+          formVersion: String(r.formVersion || 'Restored'),
+          tin: String(r.tin || ''),
+          branchCode: String(r.branchCode || '00000'),
+          taxpayerName: String(r.taxpayerName || ''),
+          returnPeriod,
+          periodEndDate: String(r.periodEndDate || dateFiled),
+          taxableYear: Number(r.taxableYear) || new Date().getFullYear(),
+          dateFiled,
+          confirmationNumber,
+          grossSales: Math.max(0, Number(r.grossSales) || 0),
+          taxableIncome: Math.max(0, Number(r.taxableIncome) || 0),
+          taxDue: Math.max(0, Number(r.taxDue) || 0),
+          taxCredits: Math.max(0, Number(r.taxCredits) || 0),
+          penalties: Math.max(0, Number(r.penalties) || 0),
+          amountPayable: Math.max(0, Number(r.amountPayable) || 0),
+          amountPaid: Math.max(0, Number(r.amountPaid) || 0),
+          filingStatus: 'FILED',
+          notes: String(r.notes || ''),
+        },
+        pid
+      );
+      returnsRestored++;
+    }
+
+    const allowedEntryTypes = new Set(['deposit', 'withdrawal', 'tax_payment']);
+    const rawEntries = Array.isArray(obj.savingsEntries) ? obj.savingsEntries : [];
+    for (const rawE of rawEntries) {
+      if (!rawE || typeof rawE !== 'object') continue;
+      const e = rawE as Record<string, unknown>;
+      const entryType = String(e.entryType || '');
+      const amount = Number(e.amount);
+      if (!allowedEntryTypes.has(entryType) || !Number.isFinite(amount) || amount < 0) continue;
+      addSavingsEntry(
+        {
+          entryType: entryType as SavingsEntry['entryType'],
+          formCode: String(e.formCode || '1701Q'),
+          taxablePeriod: String(e.taxablePeriod || 'General'),
+          amount,
+          entryDate: String(e.entryDate || now.slice(0, 10)),
+          reference: String(e.reference || ''),
+          notes: String(e.notes || ''),
+        },
+        resolvePid(e.profileId)
+      );
+      savingsRestored++;
+    }
+
+    const rawTargets = Array.isArray(obj.savingsTargets) ? obj.savingsTargets : [];
+    for (const rawT of rawTargets) {
+      if (!rawT || typeof rawT !== 'object') continue;
+      const t = rawT as Record<string, unknown>;
+      const amount = Number(t.targetAmount);
+      if (!Number.isFinite(amount) || amount < 0) continue;
+      upsertSavingsTarget(
+        {
+          formCode: String(t.formCode || '1701Q'),
+          taxablePeriod: String(t.taxablePeriod || 'General'),
+          dueDate: String(t.dueDate || ''),
+          targetAmount: amount,
+          notes: String(t.notes || ''),
+        },
+        resolvePid(t.profileId)
+      );
+      targetsRestored++;
+    }
+
+    if (obj.settings && typeof obj.settings === 'object') {
+      saveSettings(obj.settings as Partial<AppSettings>);
+    }
+
+    const targetActive = resolvePid(obj.activeProfileId);
+    setMeta('active_profile_id', String(targetActive), db);
+    setMeta('using_sample_data', '0', db);
+
+    db.exec('COMMIT;');
+    for (const att of oldAtts) {
+      deleteAttachmentFile(att.storage_name);
+    }
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  }
+
+  return {
+    profilesRestored: oldToNewProfileId.size,
+    returnsRestored,
+    savingsRestored,
+    targetsRestored,
+  };
 }

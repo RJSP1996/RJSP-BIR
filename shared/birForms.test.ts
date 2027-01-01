@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeAnnualComplianceCalendar,
   computeUpcomingObligations,
   formatPhp,
   formatTin,
@@ -102,4 +103,46 @@ test('computeUpcomingObligations marks already filed period as filed', () => {
 test('formatPhp formats Philippine Peso amounts with two decimals', () => {
   assert.equal(formatPhp(12345.5), '₱12,345.50');
   assert.equal(formatPhp(0), '₱0.00');
+});
+
+test('computeAnnualComplianceCalendar maps filed, overdue, due-soon, and upcoming deadlines', () => {
+  const filed: FiledReturn[] = [
+    {
+      id: 'r1',
+      sourceFile: '1701A.xml',
+      sourcePath: '/x',
+      sourceType: 'ebirforms_xml',
+      fileHash: 'h1',
+      formCode: '1701A',
+      formVersion: 'v7.9',
+      tin: '123-456-789',
+      branchCode: '00000',
+      taxpayerName: 'Test',
+      returnPeriod: 'FY 2025',
+      periodEndDate: '2025-12-31',
+      taxableYear: 2025,
+      dateFiled: '2026-04-10',
+      confirmationNumber: 'CONF-2025',
+      grossSales: 100000,
+      taxableIncome: 0,
+      taxDue: 0,
+      taxCredits: 0,
+      penalties: 0,
+      amountPayable: 0,
+      amountPaid: 0,
+      filingStatus: 'FILED',
+      notes: '',
+      syncedAt: '2026-04-10T00:00:00Z',
+    },
+  ];
+  const ref = new Date(2026, 4, 1); // May 1, 2026
+  const cal = computeAnnualComplianceCalendar(['1701A', '1701Q'], filed, 2026, ref);
+  assert.equal(cal.length, 4);
+  const annual = cal.find((d) => d.formCode === '1701A');
+  const q1 = cal.find((d) => d.periodLabel === 'Q1 2026');
+  const q2 = cal.find((d) => d.periodLabel === 'Q2 2026');
+  assert.equal(annual?.status, 'filed');
+  assert.equal(annual?.confirmationNumber, 'CONF-2025');
+  assert.equal(q1?.status, 'due-soon');
+  assert.equal(q2?.status, 'upcoming');
 });

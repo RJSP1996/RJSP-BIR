@@ -16,6 +16,7 @@ import {
   filterReturnsByYear,
   getAvailableTaxYears,
 } from './lib/calculations';
+import { CalendarView } from './components/CalendarView';
 import { OverviewView } from './components/OverviewView';
 import { ProfileView } from './components/ProfileView';
 import { ReportsView } from './components/ReportsView';
@@ -78,6 +79,8 @@ export default function App() {
           ? {
               ...prev,
               profile: res.profile,
+              profiles: res.profiles,
+              activeProfileId: res.activeProfileId,
               filedReturns: res.filedReturns,
               obligations: res.obligations,
               detectedDirectories: res.detectedDirectories,
@@ -91,6 +94,33 @@ export default function App() {
         showToast('Taxpayer profile saved locally.');
       }
       return { scanLog: res.scanLog };
+    },
+    [showToast]
+  );
+
+  const handleSwitchProfile = useCallback(
+    async (id: number) => {
+      const next = await api.activateProfile(id);
+      setData(next);
+      showToast(`Switched to ${next.profile.fullName || 'Untitled Profile'}.`);
+    },
+    [showToast]
+  );
+
+  const handleCreateProfile = useCallback(
+    async (name: string) => {
+      const next = await api.createProfile(name ? { fullName: name } : {});
+      setData(next);
+      showToast(`Created profile${name ? `: ${name}` : ''}.`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteProfile = useCallback(
+    async (id: number) => {
+      const next = await api.deleteProfile(id);
+      setData(next);
+      showToast('Taxpayer profile deleted.');
     },
     [showToast]
   );
@@ -168,6 +198,24 @@ export default function App() {
     [showToast]
   );
 
+  const handleUploadAttachment = useCallback(
+    async (returnId: string, filename: string, base64: string) => {
+      const res = await api.uploadAttachment(returnId, filename, base64);
+      setData((prev) => (prev ? { ...prev, filedReturns: res.filedReturns } : prev));
+      showToast(`Attached ${res.attachment.filename}.`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteAttachment = useCallback(
+    async (attachmentId: string) => {
+      const res = await api.deleteAttachment(attachmentId);
+      setData((prev) => (prev ? { ...prev, filedReturns: res.filedReturns } : prev));
+      showToast('Attachment removed.');
+    },
+    [showToast]
+  );
+
   const handleAddSavingsEntry = useCallback(
     async (payload: Omit<SavingsEntry, 'id' | 'createdAt'>) => {
       const res = await api.addSavingsEntry(payload);
@@ -215,6 +263,58 @@ export default function App() {
     showToast('All local taxpayer data has been cleared.');
   }, [showToast]);
 
+  const handleRestoreBackup = useCallback(
+    async (backupObject: unknown) => {
+      const res = await api.restoreJsonBackup(backupObject);
+      setData(res.bootstrap);
+      const { profilesRestored, returnsRestored, savingsRestored } = res.summary;
+      showToast(
+        `Backup restored: ${profilesRestored} profile(s), ${returnsRestored} return(s), ${savingsRestored} savings entry(ies).`
+      );
+    },
+    [showToast]
+  );
+
+  const dispatchDeadlineNotification = useCallback(
+    async (title: string, body: string): Promise<boolean> => {
+      const bridge = getDesktopBridge();
+      if (bridge?.showNotification) {
+        return Boolean(await bridge.showNotification({ title, body }));
+      }
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        try {
+          if (Notification.permission === 'granted') {
+            new Notification(title, { body, icon: '/icon-128.png' });
+            return true;
+          }
+          if (Notification.permission === 'default') {
+            const perm = await Notification.requestPermission();
+            if (perm === 'granted') {
+              new Notification(title, { body, icon: '/icon-128.png' });
+              return true;
+            }
+          }
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    },
+    []
+  );
+
+  const handleTestNotification = useCallback(async () => {
+    const ok = await dispatchDeadlineNotification(
+      'RJSP BIR Deadline Alert',
+      'Notifications are enabled. You will be alerted when filings are overdue or due within 14 days.'
+    );
+    showToast(
+      ok
+        ? 'Test notification sent.'
+        : 'In-app reminders are active. Enable system notifications to receive desktop alerts.'
+    );
+  }, [dispatchDeadlineNotification, showToast]);
+
   const handleDownloadBuildKit = useCallback(async () => {
     if (isDownloadingKit) return;
     setIsDownloadingKit(true);
@@ -250,6 +350,43 @@ export default function App() {
         : computeTaxSummary([], [], []),
     [data, yearScopedReturns]
   );
+
+  const urgentDeadlineCount = useMemo(() => {
+    if (!data) return 0;
+    return data.obligations.filter(
+      (o) => o.status === 'overdue' || (o.status === 'due-soon' && o.daysUntilDue <= 14)
+    ).length;
+  }, [data]);
+
+  // Deduplicated daily native Windows / browser notification for overdue or due-soon (<=14d) filings
+  useEffect(() => {
+    if (!data || !data.settings.deadlineNotificationsEnabled) return;
+    const urgent = data.obligations.filter(
+      (o) => o.status === 'overdue' || (o.status === 'due-soon' && o.daysUntilDue <= 14)
+    );
+    if (urgent.length === 0) return;
+
+    const todayKey = `rjsp_bir_notified_${data.activeProfileId}_${new Date().toISOString().slice(0, 10)}`;
+    try {
+      if (localStorage.getItem(todayKey) === '1') return;
+      localStorage.setItem(todayKey, '1');
+    } catch {
+      // Ignore storage restrictions
+    }
+
+    const summary = urgent
+      .slice(0, 3)
+      .map((o) =>
+        o.status === 'overdue'
+          ? `${o.formCode} (${o.periodLabel}, overdue ${Math.abs(o.daysUntilDue)}d)`
+          : `${o.formCode} (${o.periodLabel}, due ${o.daysUntilDue === 0 ? 'today' : `in ${o.daysUntilDue}d`})`
+      )
+      .join(', ');
+    void dispatchDeadlineNotification(
+      `RJSP BIR · ${urgent.length} Filing Deadline${urgent.length === 1 ? '' : 's'}`,
+      summary
+    );
+  }, [data, dispatchDeadlineNotification]);
 
   const activeNavTitle =
     NAV_ITEMS.find((item) => item.id === activeTab)?.title ?? 'Overview';
@@ -309,9 +446,15 @@ export default function App() {
           activeTab={activeTab}
           onSelectTab={setActiveTab}
           profile={data.profile}
+          profiles={data.profiles}
+          activeProfileId={data.activeProfileId}
+          onSwitchProfile={handleSwitchProfile}
+          onCreateProfile={handleCreateProfile}
+          onDeleteProfile={handleDeleteProfile}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
           filedCount={data.filedReturns.length}
+          urgentDeadlineCount={urgentDeadlineCount}
           isWebPreview={isWebPreview}
           isDownloadingKit={isDownloadingKit}
           onDownloadBuildKit={handleDownloadBuildKit}
@@ -350,6 +493,16 @@ export default function App() {
                 compactTables={data.settings.compactTables}
                 onAddManualReturn={handleAddManualReturn}
                 onDeleteReturn={handleDeleteReturn}
+                onUploadAttachment={handleUploadAttachment}
+                onDeleteAttachment={handleDeleteAttachment}
+              />
+            )}
+
+            {activeTab === 'calendar' && (
+              <CalendarView
+                profile={data.profile}
+                filedReturns={data.filedReturns}
+                onNavigate={setActiveTab}
               />
             )}
 
@@ -374,6 +527,7 @@ export default function App() {
                 savingsEntries={data.savingsEntries}
                 obligations={data.obligations}
                 currencySymbol={data.settings.currencySymbol}
+                onRestoreBackup={handleRestoreBackup}
               />
             )}
 
@@ -398,6 +552,8 @@ export default function App() {
                 isDownloadingKit={isDownloadingKit}
                 onDownloadBuildKit={handleDownloadBuildKit}
                 onUpdateSettings={handleUpdateSettings}
+                onRestoreBackup={handleRestoreBackup}
+                onTestNotification={handleTestNotification}
               />
             )}
           </div>

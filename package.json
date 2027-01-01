@@ -2,6 +2,9 @@
   "name": "react-example",
   "private": true,
   "version": "1.0.0",
+  "description": "RJSP BIR - Local Bureau of Internal Revenue Profile & Tax Savings Tracker",
+  "author": "Rodney Jan S. Parian (RJSP)",
+  "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -30,7 +33,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",

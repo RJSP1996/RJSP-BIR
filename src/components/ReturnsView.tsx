@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo, useState } from 'react';
-import { Plus, Search, Trash2, X } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { Download, FileText, Paperclip, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import { BIR_FORMS_CATALOG, formatDateReadable, formatPhp } from '../../shared/birForms';
-import type { FiledReturn } from '../../shared/types';
+import type { FiledReturn, ReturnAttachment } from '../../shared/types';
+import { api } from '../lib/api';
 
 interface ReturnsViewProps {
   filedReturns: FiledReturn[];
@@ -26,6 +27,14 @@ interface ReturnsViewProps {
     notes?: string;
   }) => Promise<void>;
   onDeleteReturn: (id: string) => Promise<void>;
+  onUploadAttachment: (returnId: string, filename: string, base64: string) => Promise<void>;
+  onDeleteAttachment: (attachmentId: string) => Promise<void>;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
 }
 
 export function ReturnsView({
@@ -34,13 +43,23 @@ export function ReturnsView({
   compactTables,
   onAddManualReturn,
   onDeleteReturn,
+  onUploadAttachment,
+  onDeleteAttachment,
 }: ReturnsViewProps) {
   const [search, setSearch] = useState('');
   const [formFilter, setFormFilter] = useState('all');
   const [yearFilter, setYearFilter] = useState('all');
-  const [selectedReturn, setSelectedReturn] = useState<FiledReturn | null>(null);
+  const [selectedReturnId, setSelectedReturnId] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [attachmentBusy, setAttachmentBusy] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
+
+  const selectedReturn = useMemo(
+    () => (selectedReturnId ? filedReturns.find((r) => r.id === selectedReturnId) ?? null : null),
+    [filedReturns, selectedReturnId]
+  );
 
   // Manual verified return modal state
   const [formCode, setFormCode] = useState('1701Q');
@@ -128,6 +147,42 @@ export function ReturnsView({
       setFormError(err instanceof Error ? err.message : 'Failed to save filed return.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleAttachmentPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedReturn) return;
+    setAttachmentError(null);
+
+    if (file.size > 10 * 1024 * 1024) {
+      setAttachmentError('File exceeds the 10 MB size limit.');
+      return;
+    }
+
+    setAttachmentBusy(true);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read selected file.'));
+        reader.readAsDataURL(file);
+      });
+      await onUploadAttachment(selectedReturn.id, file.name, base64);
+    } catch (err) {
+      setAttachmentError(err instanceof Error ? err.message : 'Failed to attach file.');
+    } finally {
+      setAttachmentBusy(false);
+    }
+  };
+
+  const handleDownloadAttachment = async (att: ReturnAttachment) => {
+    setAttachmentError(null);
+    try {
+      await api.downloadAttachment(att);
+    } catch (err) {
+      setAttachmentError(err instanceof Error ? err.message : 'Failed to download attachment.');
     }
   };
 
@@ -230,14 +285,30 @@ export function ReturnsView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
-                {filtered.map((r) => (
+                {filtered.map((r) => {
+                  const attCount = r.attachments?.length ?? 0;
+                  return (
                   <tr
                     key={r.id}
-                    onClick={() => setSelectedReturn(r)}
+                    onClick={() => {
+                      setAttachmentError(null);
+                      setSelectedReturnId(r.id);
+                    }}
                     className="cursor-pointer transition-colors hover:bg-[var(--bg-surface-hover)]"
                   >
                     <td className={`font-mono-num px-5 font-semibold text-[var(--text-primary)] ${cellPad}`}>
-                      {r.formCode}
+                      <span className="inline-flex items-center gap-1.5">
+                        {r.formCode}
+                        {attCount > 0 && (
+                          <span
+                            title={`${attCount} attached receipt/confirmation file(s)`}
+                            className="inline-flex items-center gap-0.5 text-[11px] font-normal text-[var(--accent)]"
+                          >
+                            <Paperclip className="h-3 w-3" />
+                            {attCount}
+                          </span>
+                        )}
+                      </span>
                     </td>
                     <td className={`px-4 text-[var(--text-secondary)] ${cellPad}`}>{r.returnPeriod}</td>
                     <td className={`font-mono-num px-4 text-[var(--text-secondary)] ${cellPad}`}>
@@ -269,7 +340,7 @@ export function ReturnsView({
                             onClick={async () => {
                               await onDeleteReturn(r.id);
                               setConfirmDeleteId(null);
-                              if (selectedReturn?.id === r.id) setSelectedReturn(null);
+                              if (selectedReturnId === r.id) setSelectedReturnId(null);
                             }}
                             className="rounded px-2 py-1 text-[11px] font-medium text-red-300 hover:bg-red-500/20"
                           >
@@ -295,7 +366,8 @@ export function ReturnsView({
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
               <tfoot>
                 <tr className="border-t border-[var(--border-strong)] bg-[var(--bg-input)] text-xs font-semibold text-[var(--text-primary)]">
@@ -329,10 +401,10 @@ export function ReturnsView({
           aria-modal="true"
           aria-labelledby="return-detail-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
-          onClick={() => setSelectedReturn(null)}
+          onClick={() => setSelectedReturnId(null)}
         >
           <div
-            className="fade-enter w-full max-w-lg rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 shadow-2xl"
+            className="fade-enter max-h-[88vh] w-full max-w-lg overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
@@ -350,7 +422,7 @@ export function ReturnsView({
               <button
                 type="button"
                 aria-label="Close return details"
-                onClick={() => setSelectedReturn(null)}
+                onClick={() => setSelectedReturnId(null)}
                 className="btn-tactile rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-white"
               >
                 <X className="h-4 w-4" />
@@ -431,6 +503,99 @@ export function ReturnsView({
                 </div>
               )}
             </dl>
+
+            {/* Attachments: PDF Receipts & Email Confirmations */}
+            <div className="mt-5 border-t border-[var(--border-subtle)] pt-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                    Receipts & Email Confirmations
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    PDF, PNG, JPG, EML, MSG, or TXT (max 10 MB)
+                  </p>
+                </div>
+                <input
+                  ref={attachmentInputRef}
+                  type="file"
+                  accept=".pdf,.png,.jpg,.jpeg,.eml,.msg,.txt"
+                  onChange={handleAttachmentPick}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={attachmentBusy}
+                  data-testid="attach-receipt-button"
+                  onClick={() => attachmentInputRef.current?.click()}
+                  className="btn-tactile flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-60 whitespace-nowrap"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  {attachmentBusy ? 'Uploading...' : 'Attach File'}
+                </button>
+              </div>
+
+              {attachmentError && (
+                <div role="alert" className="mt-2 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-1.5 text-[11px] text-red-300">
+                  {attachmentError}
+                </div>
+              )}
+
+              {(selectedReturn.attachments?.length ?? 0) === 0 ? (
+                <div className="mt-3 rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-4 text-center text-[11px] text-[var(--text-muted)]">
+                  No PDF receipts or email confirmations attached yet.
+                </div>
+              ) : (
+                <ul className="mt-3 space-y-1.5">
+                  {(selectedReturn.attachments ?? []).map((att) => (
+                    <li
+                      key={att.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <FileText className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-[var(--text-primary)]">
+                            {att.filename}
+                          </div>
+                          <div className="font-mono-num text-[10.5px] text-[var(--text-muted)]">
+                            {formatFileSize(att.sizeBytes)} · {formatDateReadable(att.uploadedAt.slice(0, 10))}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          aria-label={`Download ${att.filename}`}
+                          onClick={() => handleDownloadAttachment(att)}
+                          className="btn-tactile rounded-md p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-white"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={attachmentBusy}
+                          aria-label={`Remove ${att.filename}`}
+                          onClick={async () => {
+                            setAttachmentBusy(true);
+                            setAttachmentError(null);
+                            try {
+                              await onDeleteAttachment(att.id);
+                            } catch (err) {
+                              setAttachmentError(err instanceof Error ? err.message : 'Failed to remove attachment.');
+                            } finally {
+                              setAttachmentBusy(false);
+                            }
+                          }}
+                          className="btn-tactile rounded-md p-1.5 text-[var(--text-muted)] hover:bg-red-500/15 hover:text-red-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -8,7 +8,7 @@
 
 'use strict';
 
-const { app, BrowserWindow, dialog, ipcMain, screen, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Notification, screen, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -218,6 +218,34 @@ function registerIpcHandlers() {
     if (!fs.existsSync(resolved)) return false;
     const err = await shell.openPath(resolved);
     return err === '';
+  });
+
+  ipcMain.handle('notification:show', (_event, payload) => {
+    try {
+      if (!Notification.isSupported()) return false;
+      const title = typeof payload?.title === 'string' && payload.title.trim()
+        ? payload.title.trim().slice(0, 120)
+        : 'RJSP BIR';
+      const body = typeof payload?.body === 'string' ? payload.body.trim().slice(0, 400) : '';
+      if (!body) return false;
+      const iconPath = getAppIconPath();
+      const notification = new Notification({
+        title,
+        body,
+        icon: iconPath,
+        silent: false,
+      });
+      notification.on('click', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.focus();
+        }
+      });
+      notification.show();
+      return true;
+    } catch {
+      return false;
+    }
   });
 }
 

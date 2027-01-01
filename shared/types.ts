@@ -73,6 +73,42 @@ export interface TaxpayerProfile {
   updatedAt: string;
 }
 
+export interface ReturnAttachment {
+  id: string;
+  returnId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+}
+
+export interface ProfileSummary {
+  id: number;
+  fullName: string;
+  tradeName: string;
+  tin: string;
+  branchCode: string;
+  rdoCode: string;
+  rdoName: string;
+  updatedAt: string;
+}
+
+export interface CalendarDeadline {
+  id: string;
+  formCode: string;
+  title: string;
+  frequency: FormFrequency;
+  periodLabel: string;
+  dueDate: string; // YYYY-MM-DD
+  month: number; // 1..12
+  day: number; // 1..31
+  daysUntilDue: number;
+  status: 'overdue' | 'due-soon' | 'upcoming' | 'filed';
+  dueRule: string;
+  confirmationNumber?: string;
+  dateFiled?: string;
+}
+
 export interface FiledReturn {
   id: string;
   sourceFile: string;
@@ -99,13 +135,14 @@ export interface FiledReturn {
   filingStatus: 'FILED';
   notes: string;
   syncedAt: string;
+  attachments?: ReturnAttachment[];
 }
 
 export interface ParsedReturnResult {
   isValidXml: boolean;
   isFiled: boolean;
   exclusionReason?: string;
-  record?: Omit<FiledReturn, 'id' | 'syncedAt'>;
+  record?: Omit<FiledReturn, 'id' | 'syncedAt' | 'attachments'>;
   rawFormCode?: string;
   rawPeriod?: string;
   rawTin?: string;
@@ -163,10 +200,13 @@ export interface AppSettings {
   autoWatchIntervalSec: number;
   fiscalYearFilter: number | 'all';
   currencySymbol: string;
+  deadlineNotificationsEnabled: boolean;
 }
 
 export interface BootstrapPayload {
   profile: TaxpayerProfile;
+  profiles: ProfileSummary[];
+  activeProfileId: number;
   filedReturns: FiledReturn[];
   savingsEntries: SavingsEntry[];
   savingsTargets: SavingsTarget[];

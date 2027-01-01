@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ArrowRight, RefreshCw } from 'lucide-react';
+import { useState } from 'react';
+import { AlertTriangle, ArrowRight, RefreshCw, X } from 'lucide-react';
 import { formatDateReadable, formatPhp, formatTin } from '../../shared/birForms';
 import type {
   FiledReturn,
@@ -85,6 +86,12 @@ export function OverviewView({
     .join(', ');
 
   const isProfileEmpty = !profile.fullName.trim() && !profile.tin.trim();
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+
+  const urgentObligations = obligations.filter(
+    (o) => o.status === 'overdue' || (o.status === 'due-soon' && o.daysUntilDue <= 14)
+  );
+  const overdueCount = urgentObligations.filter((o) => o.status === 'overdue').length;
 
   return (
     <div className="fade-enter space-y-5">
@@ -182,6 +189,62 @@ export function OverviewView({
         </div>
       )}
 
+      {/* In-app reminder banner for overdue or upcoming (<=14d) BIR deadlines */}
+      {!bannerDismissed && urgentObligations.length > 0 && (
+        <div
+          role="status"
+          data-testid="deadline-reminder-banner"
+          className={`flex flex-col gap-3 rounded-lg border px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between ${
+            overdueCount > 0
+              ? 'border-red-500/35 bg-red-500/10 text-red-100'
+              : 'border-amber-500/35 bg-amber-500/10 text-amber-100'
+          }`}
+        >
+          <div className="flex min-w-0 items-start gap-2.5 sm:items-center">
+            <AlertTriangle
+              className={`h-4 w-4 shrink-0 mt-0.5 sm:mt-0 ${
+                overdueCount > 0 ? 'text-red-400' : 'text-amber-400'
+              }`}
+            />
+            <span className="leading-snug">
+              <strong>
+                {overdueCount > 0
+                  ? `${overdueCount} overdue filing${overdueCount === 1 ? '' : 's'}`
+                  : `${urgentObligations.length} upcoming deadline${urgentObligations.length === 1 ? '' : 's'}`}
+                :
+              </strong>{' '}
+              {urgentObligations
+                .slice(0, 3)
+                .map((o) =>
+                  o.status === 'overdue'
+                    ? `${o.formCode} (${o.periodLabel}, overdue ${Math.abs(o.daysUntilDue)}d)`
+                    : `${o.formCode} (${o.periodLabel}, due ${o.daysUntilDue === 0 ? 'today' : `in ${o.daysUntilDue}d`})`
+                )
+                .join(' · ')}
+              {urgentObligations.length > 3 ? ` · +${urgentObligations.length - 3} more` : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('calendar')}
+              className="btn-tactile flex items-center gap-1 font-semibold underline-offset-2 hover:underline whitespace-nowrap"
+            >
+              View Calendar
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Dismiss deadline reminder"
+              onClick={() => setBannerDismissed(true)}
+              className="rounded p-1 opacity-75 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 4-Column KPI Summary Row */}
       <section aria-label="Tax summary metrics" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
@@ -269,10 +332,10 @@ export function OverviewView({
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('profile')}
+              onClick={() => onNavigate('calendar')}
               className="btn-tactile flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap shrink-0"
             >
-              Edit forms
+              Calendar
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>

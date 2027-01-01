@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { BirFormDefinition, FiledReturn, FilingObligation } from './types';
+import type { BirFormDefinition, CalendarDeadline, FiledReturn, FilingObligation } from './types';
 
 export const BIR_FORMS_CATALOG: BirFormDefinition[] = [
   {
@@ -230,90 +230,139 @@ interface DueCandidate {
   periodLabel: string;
 }
 
-export function getNextDueCandidate(formCode: string, referenceDate: Date = new Date()): DueCandidate | null {
+export function getDueCandidatesForYear(formCode: string, year: number): DueCandidate[] {
   const code = normalizeFormCode(formCode);
+  const y = year;
+  switch (code) {
+    case '1701Q':
+      return [
+        { periodLabel: `Q1 ${y}`, dueDate: toIsoDate(y, 5, 15) },
+        { periodLabel: `Q2 ${y}`, dueDate: toIsoDate(y, 8, 15) },
+        { periodLabel: `Q3 ${y}`, dueDate: toIsoDate(y, 11, 15) },
+      ];
+    case '1701A':
+    case '1701':
+    case '1702-RT':
+      return [{ periodLabel: `FY ${y - 1}`, dueDate: toIsoDate(y, 4, 15) }];
+    case '2551Q':
+    case '2550Q':
+      return [
+        { periodLabel: `Q4 ${y - 1}`, dueDate: toIsoDate(y, 1, 25) },
+        { periodLabel: `Q1 ${y}`, dueDate: toIsoDate(y, 4, 25) },
+        { periodLabel: `Q2 ${y}`, dueDate: toIsoDate(y, 7, 25) },
+        { periodLabel: `Q3 ${y}`, dueDate: toIsoDate(y, 10, 25) },
+      ];
+    case '1601-EQ':
+      return [
+        { periodLabel: `Q4 ${y - 1}`, dueDate: toIsoDate(y, 1, lastDayOfMonth(y, 1)) },
+        { periodLabel: `Q1 ${y}`, dueDate: toIsoDate(y, 4, lastDayOfMonth(y, 4)) },
+        { periodLabel: `Q2 ${y}`, dueDate: toIsoDate(y, 7, lastDayOfMonth(y, 7)) },
+        { periodLabel: `Q3 ${y}`, dueDate: toIsoDate(y, 10, lastDayOfMonth(y, 10)) },
+      ];
+    case '0619-E': {
+      const months = [
+        { dueMonth: 2, label: `Jan ${y}` },
+        { dueMonth: 3, label: `Feb ${y}` },
+        { dueMonth: 5, label: `Apr ${y}` },
+        { dueMonth: 6, label: `May ${y}` },
+        { dueMonth: 8, label: `Jul ${y}` },
+        { dueMonth: 9, label: `Aug ${y}` },
+        { dueMonth: 11, label: `Oct ${y}` },
+        { dueMonth: 12, label: `Nov ${y}` },
+      ];
+      return months.map((m) => ({ periodLabel: m.label, dueDate: toIsoDate(y, m.dueMonth, 10) }));
+    }
+    case '1601-C': {
+      const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const list: DueCandidate[] = [{ periodLabel: `Dec ${y - 1}`, dueDate: toIsoDate(y, 1, 15) }];
+      for (let m = 1; m <= 11; m++) {
+        list.push({ periodLabel: `${names[m - 1]} ${y}`, dueDate: toIsoDate(y, m + 1, 10) });
+      }
+      return list;
+    }
+    case '1604-E':
+      return [{ periodLabel: `FY ${y - 1}`, dueDate: toIsoDate(y, 3, 1) }];
+    case '1604-C':
+      return [{ periodLabel: `FY ${y - 1}`, dueDate: toIsoDate(y, 1, 31) }];
+    case '1702Q':
+      return [
+        { periodLabel: `Q1 ${y}`, dueDate: toIsoDate(y, 5, 30) },
+        { periodLabel: `Q2 ${y}`, dueDate: toIsoDate(y, 8, 29) },
+        { periodLabel: `Q3 ${y}`, dueDate: toIsoDate(y, 11, 29) },
+      ];
+    default:
+      return [];
+  }
+}
+
+export function getNextDueCandidate(formCode: string, referenceDate: Date = new Date()): DueCandidate | null {
   const refIso = todayIsoFromDate(referenceDate);
   const year = referenceDate.getFullYear();
-  const candidates: DueCandidate[] = [];
+  const candidates = [
+    ...getDueCandidatesForYear(formCode, year),
+    ...getDueCandidatesForYear(formCode, year + 1),
+  ];
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  return candidates.find((c) => c.dueDate >= refIso) ?? candidates[candidates.length - 1] ?? null;
+}
 
-  for (const y of [year, year + 1]) {
-    switch (code) {
-      case '1701Q':
-        candidates.push(
-          { periodLabel: `Q1 ${y}`, dueDate: toIsoDate(y, 5, 15) },
-          { periodLabel: `Q2 ${y}`, dueDate: toIsoDate(y, 8, 15) },
-          { periodLabel: `Q3 ${y}`, dueDate: toIsoDate(y, 11, 15) }
-        );
-        break;
-      case '1701A':
-      case '1701':
-      case '1702-RT':
-        candidates.push({ periodLabel: `FY ${y - 1}`, dueDate: toIsoDate(y, 4, 15) });
-        break;
-      case '2551Q':
-      case '2550Q':
-        candidates.push(
-          { periodLabel: `Q4 ${y - 1}`, dueDate: toIsoDate(y, 1, 25) },
-          { periodLabel: `Q1 ${y}`, dueDate: toIsoDate(y, 4, 25) },
-          { periodLabel: `Q2 ${y}`, dueDate: toIsoDate(y, 7, 25) },
-          { periodLabel: `Q3 ${y}`, dueDate: toIsoDate(y, 10, 25) }
-        );
-        break;
-      case '1601-EQ':
-        candidates.push(
-          { periodLabel: `Q4 ${y - 1}`, dueDate: toIsoDate(y, 1, lastDayOfMonth(y, 1)) },
-          { periodLabel: `Q1 ${y}`, dueDate: toIsoDate(y, 4, lastDayOfMonth(y, 4)) },
-          { periodLabel: `Q2 ${y}`, dueDate: toIsoDate(y, 7, lastDayOfMonth(y, 7)) },
-          { periodLabel: `Q3 ${y}`, dueDate: toIsoDate(y, 10, lastDayOfMonth(y, 10)) }
-        );
-        break;
-      case '0619-E': {
-        const months = [
-          { month: 1, dueMonth: 2, label: `Jan ${y}` },
-          { month: 2, dueMonth: 3, label: `Feb ${y}` },
-          { month: 4, dueMonth: 5, label: `Apr ${y}` },
-          { month: 5, dueMonth: 6, label: `May ${y}` },
-          { month: 7, dueMonth: 8, label: `Jul ${y}` },
-          { month: 8, dueMonth: 9, label: `Aug ${y}` },
-          { month: 10, dueMonth: 11, label: `Oct ${y}` },
-          { month: 11, dueMonth: 12, label: `Nov ${y}` },
-        ];
-        for (const m of months) {
-          candidates.push({ periodLabel: m.label, dueDate: toIsoDate(y, m.dueMonth, 10) });
-        }
-        break;
+export function computeAnnualComplianceCalendar(
+  requiredForms: string[],
+  filedReturns: FiledReturn[],
+  year: number,
+  referenceDate: Date = new Date()
+): CalendarDeadline[] {
+  const refIso = todayIsoFromDate(referenceDate);
+  const deadlines: CalendarDeadline[] = [];
+  const seenForms = new Set<string>();
+
+  for (const rawCode of requiredForms) {
+    const code = normalizeFormCode(rawCode);
+    if (!code || seenForms.has(code)) continue;
+    seenForms.add(code);
+
+    const def = FORM_BY_CODE[code];
+    if (!def) continue;
+
+    const matchingReturns = filedReturns.filter((r) => normalizeFormCode(r.formCode) === code);
+    const items = getDueCandidatesForYear(code, year);
+
+    for (const item of items) {
+      const [, mStr, dStr] = item.dueDate.split('-');
+      const daysUntilDue = diffDaysUtc(refIso, item.dueDate);
+      const filed = matchingReturns.find(
+        (r) => r.returnPeriod.toLowerCase().trim() === item.periodLabel.toLowerCase().trim()
+      );
+
+      let status: CalendarDeadline['status'] = 'upcoming';
+      if (filed) {
+        status = 'filed';
+      } else if (daysUntilDue < 0) {
+        status = 'overdue';
+      } else if (daysUntilDue <= 30) {
+        status = 'due-soon';
       }
-      case '1601-C': {
-        const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-        for (let m = 1; m <= 12; m++) {
-          if (m === 12) {
-            candidates.push({ periodLabel: `Dec ${y}`, dueDate: toIsoDate(y + 1, 1, 15) });
-          } else {
-            candidates.push({ periodLabel: `${names[m - 1]} ${y}`, dueDate: toIsoDate(y, m + 1, 10) });
-          }
-        }
-        break;
-      }
-      case '1604-E':
-        candidates.push({ periodLabel: `FY ${y - 1}`, dueDate: toIsoDate(y, 3, 1) });
-        break;
-      case '1604-C':
-        candidates.push({ periodLabel: `FY ${y - 1}`, dueDate: toIsoDate(y, 1, 31) });
-        break;
-      case '1702Q':
-        candidates.push(
-          { periodLabel: `Q1 ${y}`, dueDate: toIsoDate(y, 5, 30) },
-          { periodLabel: `Q2 ${y}`, dueDate: toIsoDate(y, 8, 29) },
-          { periodLabel: `Q3 ${y}`, dueDate: toIsoDate(y, 11, 29) }
-        );
-        break;
-      default:
-        return null;
+
+      deadlines.push({
+        id: `${code}-${item.dueDate}`,
+        formCode: def.code,
+        title: def.shortTitle,
+        frequency: def.frequency,
+        periodLabel: item.periodLabel,
+        dueDate: item.dueDate,
+        month: Number(mStr),
+        day: Number(dStr),
+        daysUntilDue,
+        status,
+        dueRule: def.dueRule,
+        confirmationNumber: filed?.confirmationNumber,
+        dateFiled: filed?.dateFiled,
+      });
     }
   }
 
-  candidates.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
-  return candidates.find((c) => c.dueDate >= refIso) ?? candidates[candidates.length - 1] ?? null;
+  return deadlines.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.formCode.localeCompare(b.formCode));
 }
 
 export function computeUpcomingObligations(

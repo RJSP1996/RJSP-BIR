@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo, useState } from 'react';
-import { Download, FileJson, Printer } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { Download, FileJson, Printer, Upload } from 'lucide-react';
 import { formatDateReadable, formatPhp, formatTin } from '../../shared/birForms';
 import type {
   FiledReturn,
@@ -26,6 +26,7 @@ interface ReportsViewProps {
   savingsEntries: SavingsEntry[];
   obligations: FilingObligation[];
   currencySymbol: string;
+  onRestoreBackup: (backupObject: unknown) => Promise<void>;
 }
 
 export function ReportsView({
@@ -34,9 +35,53 @@ export function ReportsView({
   savingsEntries,
   obligations,
   currencySymbol,
+  onRestoreBackup,
 }: ReportsViewProps) {
   const availableYears = useMemo(() => getAvailableTaxYears(filedReturns), [filedReturns]);
   const [selectedYear, setSelectedYear] = useState<number | 'all'>('all');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<{
+    filename: string;
+    payload: Record<string, unknown>;
+    profileCount: number;
+    returnCount: number;
+    savingsCount: number;
+  } | null>(null);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+
+  const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRestoreError(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('Selected file is not a valid JSON backup.');
+      }
+      const profileCount = Array.isArray(parsed.profiles)
+        ? parsed.profiles.length
+        : parsed.profile && typeof parsed.profile === 'object'
+          ? 1
+          : 0;
+      if (profileCount === 0) {
+        throw new Error('Backup file does not contain any taxpayer profiles.');
+      }
+      const returnCount = Array.isArray(parsed.filedReturns) ? parsed.filedReturns.length : 0;
+      const savingsCount = Array.isArray(parsed.savingsEntries) ? parsed.savingsEntries.length : 0;
+      setPendingRestore({
+        filename: file.name,
+        payload: parsed,
+        profileCount,
+        returnCount,
+        savingsCount,
+      });
+    } catch (err) {
+      setRestoreError(err instanceof Error ? err.message : 'Unable to parse JSON backup file.');
+    }
+  };
 
   const scopedReturns = useMemo(
     () => filterReturnsByYear(filedReturns, selectedYear),
@@ -162,10 +207,86 @@ export function ReportsView({
               Full JSON Backup
             </div>
             <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-              Complete local archive
+              All profiles & records
             </div>
           </div>
         </button>
+      </section>
+
+      {/* Plain JSON Restore Bar */}
+      <section className="no-print rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
+              Restore from Plain JSON Backup
+            </h2>
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              Import a previous RJSP BIR backup file (supports both single-profile v1 and multi-profile v2 backups).
+            </p>
+          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleFilePick}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={restoreBusy}
+            data-testid="reports-restore-json-button"
+            onClick={() => fileInputRef.current?.click()}
+            className="btn-tactile flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-60 whitespace-nowrap"
+          >
+            <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
+            Choose Backup JSON
+          </button>
+        </div>
+
+        {restoreError && (
+          <div role="alert" className="mt-3 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            {restoreError}
+          </div>
+        )}
+
+        {pendingRestore && (
+          <div className="mt-3 flex flex-col gap-3 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-100 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <strong className="font-semibold">Replace local database with {pendingRestore.filename}?</strong>{' '}
+              Found {pendingRestore.profileCount} profile(s), {pendingRestore.returnCount} filed return(s), and{' '}
+              {pendingRestore.savingsCount} savings entry(ies). Existing records will be replaced.
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={restoreBusy}
+                onClick={() => setPendingRestore(null)}
+                className="rounded-md px-2.5 py-1.5 text-xs text-amber-200/80 hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={restoreBusy}
+                onClick={async () => {
+                  setRestoreBusy(true);
+                  setRestoreError(null);
+                  try {
+                    await onRestoreBackup(pendingRestore.payload);
+                    setPendingRestore(null);
+                  } catch (err) {
+                    setRestoreError(err instanceof Error ? err.message : 'Restore failed.');
+                  } finally {
+                    setRestoreBusy(false);
+                  }
+                }}
+                className="btn-tactile rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-60 whitespace-nowrap"
+              >
+                {restoreBusy ? 'Restoring...' : 'Confirm Restore'}
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Printable Report Sheet */}

@@ -10,27 +10,43 @@ import { createServer as createViteServer } from 'vite';
 import { csvEscape } from './shared/ebirParser.ts';
 import { normalizeFormCode } from './shared/birForms.ts';
 import {
+  addAttachmentRecord,
   addSavingsEntry,
+  createProfile,
   DB_PATH,
+  deleteAttachmentRecord,
   deleteFiledReturn,
+  deleteProfile,
   deleteSavingsEntry,
   deleteSavingsTarget,
+  exportFullBackup,
+  getActiveProfileId,
+  getAttachmentRecord,
   getMeta,
   getObligationsForCurrentState,
   getProfile,
   getSettings,
+  importFullBackup,
   listFiledReturns,
+  listProfiles,
   listSavingsEntries,
   listSavingsTargets,
   listScanLogs,
   resetProfileAndData,
   saveSettings,
+  setActiveProfileId,
   setMeta,
   updateProfile,
   updateSavingsEntry,
   upsertFiledReturn,
   upsertSavingsTarget,
 } from './server/db.ts';
+import {
+  deleteAttachmentFile,
+  readAttachmentBuffer,
+  saveAttachmentBuffer,
+  validateAttachmentUpload,
+} from './server/attachments.ts';
 import {
   detectEbirDirectories,
   hashContent,
@@ -50,6 +66,8 @@ const isProduction = process.env.NODE_ENV === 'production';
 function buildBootstrapPayload(): BootstrapPayload {
   return {
     profile: getProfile(),
+    profiles: listProfiles(),
+    activeProfileId: getActiveProfileId(),
     filedReturns: listFiledReturns(),
     savingsEntries: listSavingsEntries(),
     savingsTargets: listSavingsTargets(),
@@ -83,7 +101,7 @@ async function startServer(): Promise<void> {
 
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '20mb' }));
 
   // Health endpoint
   app.get('/api/health', (_req, res) => {
@@ -122,6 +140,8 @@ async function startServer(): Promise<void> {
 
       res.json({
         profile: updated,
+        profiles: listProfiles(),
+        activeProfileId: getActiveProfileId(),
         scanLog,
         filedReturns: listFiledReturns(),
         obligations: getObligationsForCurrentState(),
@@ -130,6 +150,67 @@ async function startServer(): Promise<void> {
       });
     } catch {
       res.status(500).json({ error: 'Failed to update taxpayer profile.' });
+    }
+  });
+
+  // Multi-profile management routes
+  app.get('/api/profiles', (_req, res) => {
+    try {
+      res.json({
+        profiles: listProfiles(),
+        activeProfileId: getActiveProfileId(),
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to list taxpayer profiles.' });
+    }
+  });
+
+  app.post('/api/profiles', (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      createProfile(body);
+      refreshDirectoryWatcher();
+      res.status(201).json(buildBootstrapPayload());
+    } catch {
+      res.status(500).json({ error: 'Failed to create taxpayer profile.' });
+    }
+  });
+
+  app.post('/api/profiles/:id/activate', (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid profile ID.' });
+        return;
+      }
+      const ok = setActiveProfileId(id);
+      if (!ok) {
+        res.status(404).json({ error: 'Taxpayer profile not found.' });
+        return;
+      }
+      refreshDirectoryWatcher();
+      res.json(buildBootstrapPayload());
+    } catch {
+      res.status(500).json({ error: 'Failed to switch taxpayer profile.' });
+    }
+  });
+
+  app.delete('/api/profiles/:id', (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid profile ID.' });
+        return;
+      }
+      const ok = deleteProfile(id);
+      if (!ok) {
+        res.status(404).json({ error: 'Taxpayer profile not found.' });
+        return;
+      }
+      refreshDirectoryWatcher();
+      res.json(buildBootstrapPayload());
+    } catch {
+      res.status(500).json({ error: 'Failed to delete taxpayer profile.' });
     }
   });
 
@@ -266,6 +347,107 @@ async function startServer(): Promise<void> {
       });
     } catch {
       res.status(500).json({ error: 'Failed to delete filed return.' });
+    }
+  });
+
+  // PDF receipts & email confirmation attachments on filed returns
+  app.post('/api/returns/:id/attachments', (req, res) => {
+    try {
+      const returnId = String(req.params.id);
+      const filename = String(req.body?.filename || '');
+      const base64 = String(req.body?.base64 || '');
+
+      const validated = validateAttachmentUpload(filename, base64);
+      if ('error' in validated) {
+        res.status(400).json({ error: validated.error });
+        return;
+      }
+
+      const storageName = saveAttachmentBuffer(validated.ext, validated.buffer);
+      const attachment = addAttachmentRecord({
+        returnId,
+        filename: validated.safeName,
+        mimeType: validated.mimeType,
+        sizeBytes: validated.buffer.length,
+        storageName,
+      });
+
+      if (!attachment) {
+        deleteAttachmentFile(storageName);
+        res.status(404).json({ error: 'Filed return not found.' });
+        return;
+      }
+
+      res.status(201).json({
+        attachment,
+        filedReturns: listFiledReturns(),
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to save attachment.' });
+    }
+  });
+
+  app.get('/api/attachments/:id/download', (req, res) => {
+    try {
+      const record = getAttachmentRecord(String(req.params.id));
+      if (!record) {
+        res.status(404).json({ error: 'Attachment not found.' });
+        return;
+      }
+      const buffer = readAttachmentBuffer(record.storageName);
+      if (!buffer) {
+        res.status(404).json({ error: 'Attachment file is missing on disk.' });
+        return;
+      }
+      const safeHeaderName = record.filename.replace(/["\r\n]/g, '_');
+      res.status(200);
+      res.setHeader('Content-Type', record.mimeType);
+      res.setHeader('Content-Length', String(buffer.length));
+      res.setHeader('Content-Disposition', `attachment; filename="${safeHeaderName}"`);
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.end(buffer);
+    } catch {
+      res.status(500).json({ error: 'Failed to download attachment.' });
+    }
+  });
+
+  // Fallback JSON base64 transport for proxies that intercept binary attachment downloads
+  app.get('/api/attachments/:id/json-payload', (req, res) => {
+    try {
+      const record = getAttachmentRecord(String(req.params.id));
+      if (!record) {
+        res.status(404).json({ error: 'Attachment not found.' });
+        return;
+      }
+      const buffer = readAttachmentBuffer(record.storageName);
+      if (!buffer) {
+        res.status(404).json({ error: 'Attachment file is missing on disk.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.json({
+        filename: record.filename,
+        mimeType: record.mimeType,
+        sizeBytes: buffer.length,
+        base64: buffer.toString('base64'),
+      });
+    } catch {
+      res.status(500).json({ error: 'Failed to serialize attachment.' });
+    }
+  });
+
+  app.delete('/api/attachments/:id', (req, res) => {
+    try {
+      const ok = deleteAttachmentRecord(String(req.params.id));
+      if (!ok) {
+        res.status(404).json({ error: 'Attachment not found.' });
+        return;
+      }
+      res.json({ filedReturns: listFiledReturns() });
+    } catch {
+      res.status(500).json({ error: 'Failed to delete attachment.' });
     }
   });
 
@@ -492,25 +674,31 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Real JSON Backup Export
+  // Real JSON Backup Export (v2 multi-profile format)
   app.get('/api/export/json', (_req, res) => {
     try {
-      const payload = {
-        exportedAt: new Date().toISOString(),
-        application: 'RJSP BIR',
-        author: 'Rodney Jan S. Parian',
-        profile: getProfile(),
-        filedReturns: listFiledReturns(),
-        savingsEntries: listSavingsEntries(),
-        savingsTargets: listSavingsTargets(),
-        obligations: getObligationsForCurrentState(),
-        scanLogs: listScanLogs(50),
-      };
+      const payload = exportFullBackup();
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="rjsp-bir-local-backup.json"');
+      res.setHeader('Cache-Control', 'no-store');
       res.send(JSON.stringify(payload, null, 2));
     } catch {
       res.status(500).json({ error: 'Failed to export JSON backup.' });
+    }
+  });
+
+  // Restore JSON Backup (supports both v1 single-profile and v2 multi-profile backups)
+  app.post('/api/import/json', (req, res) => {
+    try {
+      const summary = importFullBackup(req.body);
+      refreshDirectoryWatcher();
+      res.json({
+        summary,
+        bootstrap: buildBootstrapPayload(),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Invalid backup JSON file.';
+      res.status(400).json({ error: message });
     }
   });
 
