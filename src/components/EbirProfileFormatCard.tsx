@@ -15,6 +15,7 @@ interface EbirProfileFormatCardProps {
 }
 
 const FORMAT_LABELS: Record<NonNullable<DetectedEbirProfileFormat['format']>, string> = {
+  ebir_div_xml: 'eBIRForms Profile XML',
   xml_shared: 'Shared XML Registry',
   xml_single: 'Single-Taxpayer XML',
   json: 'JSON Profile File',
@@ -176,11 +177,13 @@ export function EbirProfileFormatCard({
             <div>
               <div className="text-[var(--text-muted)]">Container / Entry</div>
               <div className="font-mono-num text-[var(--text-primary)]">
-                {format.containerTag && format.entryTag
-                  ? `<${format.containerTag}> / <${format.entryTag}>`
-                  : format.delimiter
-                    ? `Delimiter "${format.delimiter === '\t' ? '\\t' : format.delimiter}"`
-                    : 'Flat object'}
+                {format.format === 'ebir_div_xml'
+                  ? '<div>key=val</div>'
+                  : format.containerTag && format.entryTag
+                    ? `<${format.containerTag}> / <${format.entryTag}>`
+                    : format.delimiter
+                      ? `Delimiter "${format.delimiter === '\t' ? '\\t' : format.delimiter}"`
+                      : 'Flat object'}
               </div>
             </div>
             <div>

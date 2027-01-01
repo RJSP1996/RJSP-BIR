@@ -8,17 +8,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { csvEscape } from './shared/ebirParser.ts';
-import { normalizeFormCode, normalizeTin } from './shared/birForms.ts';
+import { normalizeFormCode, normalizeTin, RDO_PRESETS } from './shared/birForms.ts';
 import {
   addAttachmentRecord,
-  addSavingsEntry,
   createProfile,
   DB_PATH,
   deleteAttachmentRecord,
   deleteFiledReturn,
   deleteProfile,
-  deleteSavingsEntry,
-  deleteSavingsTarget,
   exportFullBackup,
   getActiveProfileId,
   getAttachmentRecord,
@@ -31,17 +28,13 @@ import {
   listFiledReturns,
   listProfileComplianceOverviews,
   listProfiles,
-  listSavingsEntries,
-  listSavingsTargets,
   listScanLogs,
   resetProfileAndData,
   saveSettings,
   setActiveProfileId,
   setMeta,
   updateProfile,
-  updateSavingsEntry,
   upsertFiledReturn,
-  upsertSavingsTarget,
 } from './server/db.ts';
 import {
   deleteAttachmentFile,
@@ -92,8 +85,6 @@ function buildBootstrapPayload(): BootstrapPayload {
     profileOverviews: listProfileComplianceOverviews(),
     activeProfileId: getActiveProfileId(),
     filedReturns: listFiledReturns(),
-    savingsEntries: listSavingsEntries(),
-    savingsTargets: listSavingsTargets(),
     scanLogs: listScanLogs(20),
     detectedDirectories: detectEbirDirectories(),
     settings: getSettings(),
@@ -110,6 +101,112 @@ function buildSyncResponse(scanLog: ReturnType<typeof scanDirectoryAndSync>): Sy
     obligations: getObligationsForCurrentState(),
     detectedDirectories: detectEbirDirectories(),
   };
+}
+
+function importEbirProfilesFromDisk(dirParam = ''): {
+  scanned: ReturnType<typeof scanAndAdaptEbirProfiles>;
+  imported: number;
+  updated: number;
+} {
+  const active = getProfile();
+  const candidates = [
+    dirParam,
+    active.ebirDirectory,
+    ...getCandidateEbirDirectories().map((c) => c.path),
+  ].filter(Boolean);
+  const scanned = scanAndAdaptEbirProfiles(candidates);
+  if (!scanned.format.detected || scanned.profiles.length === 0) {
+    return { scanned, imported: 0, updated: 0 };
+  }
+
+  const detectedDir = scanned.format.scannedDirectory;
+  const detectedRootDir = /^(?:profile|profiles|taxpayer|taxpayers)$/i.test(
+    path.basename(detectedDir)
+  )
+    ? path.dirname(detectedDir)
+    : detectedDir;
+
+  const existing = listProfiles();
+  let blankSlot = existing.find((p) => !p.fullName.trim() && !p.tin.trim());
+  const initialActiveId = getActiveProfileId();
+  let imported = 0;
+  let updated = 0;
+  let firstImportedId: number | null = null;
+  for (const rec of scanned.profiles) {
+    const recTin9 = normalizeTin(rec.tin);
+    const match = existing.find(
+      (p) =>
+        recTin9.length === 9 &&
+        normalizeTin(p.tin) === recTin9 &&
+        (p.branchCode === rec.branchCode || (!rec.branchCode && p.branchCode === '00000'))
+    );
+    const rdoPreset = rec.rdoCode
+      ? RDO_PRESETS.find((r) => r.code.toUpperCase() === rec.rdoCode.trim().toUpperCase())
+      : undefined;
+    const patch = {
+      ...(rec.fullName ? { fullName: rec.fullName } : {}),
+      ...(rec.tradeName ? { tradeName: rec.tradeName } : {}),
+      ...(rec.tin ? { tin: rec.tin } : {}),
+      ...(rec.branchCode ? { branchCode: rec.branchCode } : {}),
+      ...(rec.rdoCode ? { rdoCode: rec.rdoCode } : {}),
+      ...(rdoPreset?.name ? { rdoName: rdoPreset.name } : {}),
+      ...(rec.lineOfBusiness ? { lineOfBusiness: rec.lineOfBusiness } : {}),
+      ...(rec.psicCode ? { psicCode: rec.psicCode } : {}),
+      ...(rec.streetAddress ? { streetAddress: rec.streetAddress } : {}),
+      ...(rec.barangay ? { barangay: rec.barangay } : {}),
+      ...(rec.cityMunicipality ? { cityMunicipality: rec.cityMunicipality } : {}),
+      ...(rec.province ? { province: rec.province } : {}),
+      ...(rec.zipCode ? { zipCode: rec.zipCode } : {}),
+      ...(rec.email ? { email: rec.email } : {}),
+      ...(rec.contactNumber ? { contactNumber: rec.contactNumber } : {}),
+      ebirDirectory: dirParam || active.ebirDirectory || detectedRootDir,
+    };
+    if (match) {
+      updateProfile(patch, match.id);
+      if (firstImportedId === null) firstImportedId = match.id;
+      updated++;
+    } else if (blankSlot) {
+      const saved = updateProfile(patch, blankSlot.id);
+      if (firstImportedId === null) firstImportedId = saved.id;
+      blankSlot = undefined;
+      imported++;
+    } else {
+      const created = createProfile(patch);
+      existing.push(created);
+      if (firstImportedId === null) firstImportedId = created.id;
+      imported++;
+    }
+  }
+
+  // Keep the user's previous active profile if it had data, otherwise activate the first imported profile
+  if (firstImportedId !== null) {
+    const wasBlank = !active.fullName.trim() && !active.tin.trim();
+    setActiveProfileId(wasBlank ? firstImportedId : initialActiveId);
+  }
+
+  if (imported > 0 || updated > 0) {
+    setMeta('ebir_profiles_auto_imported', '1');
+  }
+  return { scanned, imported, updated };
+}
+
+function autoImportEbirProfilesIfEmpty(dirParam = ''): number {
+  try {
+    if (getMeta('ebir_profiles_auto_imported') === '1') return 0;
+    const existing = listProfiles();
+    const isEmptyOrBlank =
+      existing.length === 0 ||
+      (existing.length === 1 && !existing[0].fullName.trim() && !existing[0].tin.trim());
+    if (!isEmptyOrBlank) return 0;
+    const result = importEbirProfilesFromDisk(dirParam);
+    if (result.imported > 0) {
+      refreshDirectoryWatcher();
+    }
+    return result.imported;
+  } catch (err) {
+    console.error('[server] Profile auto-import error:', err);
+    return 0;
+  }
 }
 
 async function startServer(): Promise<void> {
@@ -261,6 +358,7 @@ async function startServer(): Promise<void> {
         res.status(404).json({ error: 'Taxpayer profile not found.' });
         return;
       }
+      setMeta('ebir_profiles_auto_imported', '1');
       refreshDirectoryWatcher();
       res.json({
         deleteResult,
@@ -290,54 +388,14 @@ async function startServer(): Promise<void> {
 
   app.post('/api/ebir/profile-format/import', (req, res) => {
     try {
-      const active = getProfile();
       const dirParam = typeof req.body?.directory === 'string' ? req.body.directory.trim() : '';
-      const candidates = [
-        dirParam,
-        active.ebirDirectory,
-        ...getCandidateEbirDirectories().map((c) => c.path),
-      ].filter(Boolean);
-      const scanned = scanAndAdaptEbirProfiles(candidates);
+      const { scanned, imported, updated } = importEbirProfilesFromDisk(dirParam);
       if (!scanned.format.detected || scanned.profiles.length === 0) {
         res.status(404).json({
           error: scanned.format.notes || 'No readable eBIRForms profile records found on disk.',
           format: scanned.format,
         });
         return;
-      }
-
-      const existing = listProfiles();
-      let imported = 0;
-      let updated = 0;
-      for (const rec of scanned.profiles) {
-        const recTin9 = normalizeTin(rec.tin);
-        const match = existing.find(
-          (p) => recTin9.length === 9 && normalizeTin(p.tin) === recTin9
-        );
-        const patch = {
-          fullName: rec.fullName || undefined,
-          tradeName: rec.tradeName || undefined,
-          tin: rec.tin || undefined,
-          branchCode: rec.branchCode || undefined,
-          rdoCode: rec.rdoCode || undefined,
-          lineOfBusiness: rec.lineOfBusiness || undefined,
-          psicCode: rec.psicCode || undefined,
-          streetAddress: rec.streetAddress || undefined,
-          barangay: rec.barangay || undefined,
-          cityMunicipality: rec.cityMunicipality || undefined,
-          province: rec.province || undefined,
-          zipCode: rec.zipCode || undefined,
-          email: rec.email || undefined,
-          contactNumber: rec.contactNumber || undefined,
-          ebirDirectory: dirParam || active.ebirDirectory || scanned.format.scannedDirectory,
-        };
-        if (match) {
-          updateProfile(patch, match.id);
-          updated++;
-        } else {
-          createProfile(patch);
-          imported++;
-        }
       }
 
       refreshDirectoryWatcher();
@@ -390,14 +448,20 @@ async function startServer(): Promise<void> {
         updateProfile({ ebirDirectory: dirOverride });
         refreshDirectoryWatcher();
       }
+      autoImportEbirProfilesIfEmpty(dirOverride || '');
       const scanLog = scanDirectoryAndSync(dirOverride, 'manual');
       res.json({
         ...buildSyncResponse(scanLog),
         profile: getProfile(),
+        profiles: listProfiles(),
+        profileOverviews: listProfileComplianceOverviews(),
+        activeProfileId: getActiveProfileId(),
         scanLogs: listScanLogs(20),
       });
-    } catch {
-      res.status(500).json({ error: 'Failed to scan eBIRForms directory.' });
+    } catch (err) {
+      console.error('[server] /api/sync error:', err);
+      const detail = err instanceof Error && err.message ? `: ${err.message}` : '.';
+      res.status(500).json({ error: `Failed to scan eBIRForms directory${detail}` });
     }
   });
 
@@ -614,109 +678,6 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Savings entries CRUD
-  app.post('/api/savings/entries', (req, res) => {
-    try {
-      const b = req.body;
-      const allowedTypes = new Set(['deposit', 'withdrawal', 'tax_payment']);
-      const entryType = String(b?.entryType || '');
-      const amount = Number(b?.amount);
-      if (!allowedTypes.has(entryType) || !Number.isFinite(amount) || amount <= 0) {
-        res.status(400).json({ error: 'Valid entry type and positive amount are required.' });
-        return;
-      }
-      if (!String(b?.formCode || '').trim() || !String(b?.entryDate || '').trim()) {
-        res.status(400).json({ error: 'Form code and entry date are required.' });
-        return;
-      }
-
-      const entry = addSavingsEntry({
-        entryType: entryType as 'deposit' | 'withdrawal' | 'tax_payment',
-        formCode: String(b.formCode),
-        taxablePeriod: String(b.taxablePeriod || '').trim() || 'General',
-        amount: Math.round(amount * 100) / 100,
-        entryDate: String(b.entryDate).trim(),
-        reference: String(b.reference || '').trim(),
-        notes: String(b.notes || '').trim(),
-      });
-
-      res.status(201).json({ entry, savingsEntries: listSavingsEntries() });
-    } catch {
-      res.status(500).json({ error: 'Failed to record savings entry.' });
-    }
-  });
-
-  app.put('/api/savings/entries/:id', (req, res) => {
-    try {
-      const b = req.body;
-      const updated = updateSavingsEntry(String(req.params.id), {
-        entryType: b?.entryType,
-        formCode: b?.formCode,
-        taxablePeriod: b?.taxablePeriod,
-        amount: b?.amount !== undefined ? Number(b.amount) : undefined,
-        entryDate: b?.entryDate,
-        reference: b?.reference,
-        notes: b?.notes,
-      });
-      if (!updated) {
-        res.status(404).json({ error: 'Savings entry not found.' });
-        return;
-      }
-      res.json({ entry: updated, savingsEntries: listSavingsEntries() });
-    } catch {
-      res.status(500).json({ error: 'Failed to update savings entry.' });
-    }
-  });
-
-  app.delete('/api/savings/entries/:id', (req, res) => {
-    try {
-      const ok = deleteSavingsEntry(String(req.params.id));
-      if (!ok) {
-        res.status(404).json({ error: 'Savings entry not found.' });
-        return;
-      }
-      res.json({ savingsEntries: listSavingsEntries() });
-    } catch {
-      res.status(500).json({ error: 'Failed to delete savings entry.' });
-    }
-  });
-
-  // Savings targets CRUD
-  app.post('/api/savings/targets', (req, res) => {
-    try {
-      const b = req.body;
-      const amount = Number(b?.targetAmount);
-      if (!String(b?.formCode || '').trim() || !String(b?.taxablePeriod || '').trim() || !Number.isFinite(amount) || amount <= 0) {
-        res.status(400).json({ error: 'Form code, period, and positive target amount are required.' });
-        return;
-      }
-      const target = upsertSavingsTarget({
-        id: typeof b?.id === 'string' && b.id ? b.id : undefined,
-        formCode: String(b.formCode),
-        taxablePeriod: String(b.taxablePeriod),
-        dueDate: String(b.dueDate || '').trim(),
-        targetAmount: Math.round(amount * 100) / 100,
-        notes: String(b.notes || ''),
-      });
-      res.status(201).json({ target, savingsTargets: listSavingsTargets() });
-    } catch {
-      res.status(500).json({ error: 'Failed to save savings target.' });
-    }
-  });
-
-  app.delete('/api/savings/targets/:id', (req, res) => {
-    try {
-      const ok = deleteSavingsTarget(String(req.params.id));
-      if (!ok) {
-        res.status(404).json({ error: 'Savings target not found.' });
-        return;
-      }
-      res.json({ savingsTargets: listSavingsTargets() });
-    } catch {
-      res.status(500).json({ error: 'Failed to delete savings target.' });
-    }
-  });
-
   // Settings update
   app.put('/api/settings', (req, res) => {
     try {
@@ -736,22 +697,7 @@ async function startServer(): Promise<void> {
       let filename = 'rjsp-bir-filed-returns.csv';
       let lines: string[] = [];
 
-      if (scope === 'savings') {
-        filename = 'rjsp-bir-tax-savings.csv';
-        const rows = listSavingsEntries();
-        lines.push(
-          ['Entry Date', 'Type', 'BIR Form', 'Taxable Period', 'Amount (PHP)', 'Reference', 'Notes']
-            .map(csvEscape)
-            .join(',')
-        );
-        for (const r of rows) {
-          lines.push(
-            [r.entryDate, r.entryType, r.formCode, r.taxablePeriod, r.amount.toFixed(2), r.reference, r.notes]
-              .map(csvEscape)
-              .join(',')
-          );
-        }
-      } else if (scope === 'obligations') {
+      if (scope === 'obligations') {
         filename = 'rjsp-bir-filing-schedule.csv';
         const rows = getObligationsForCurrentState();
         lines.push(
@@ -869,6 +815,7 @@ async function startServer(): Promise<void> {
   app.post('/api/data/clear', (_req, res) => {
     try {
       resetProfileAndData();
+      setMeta('ebir_profiles_auto_imported', '1');
       refreshDirectoryWatcher();
       res.json(buildBootstrapPayload());
     } catch {
@@ -943,9 +890,14 @@ async function startServer(): Promise<void> {
   app.listen(PORT, HOST, () => {
     console.log(`RJSP BIR server listening on http://${HOST}:${PORT}`);
 
-    // Run startup eBIRForms auto-sync and directory watcher after HTTP health endpoint is ready
+    // Run startup eBIRForms profile auto-detection, return sync, and watcher after HTTP health endpoint is ready
     setTimeout(() => {
       try {
+        const before = getProfile();
+        const autoImportedCount = autoImportEbirProfilesIfEmpty(before.ebirDirectory);
+        if (autoImportedCount > 0) {
+          console.log(`[server] Startup eBIRForms profile auto-import: ${autoImportedCount} profile(s)`);
+        }
         const current = getProfile();
         if (current.autoSyncEnabled && current.ebirDirectory && fs.existsSync(current.ebirDirectory)) {
           const log = scanDirectoryAndSync(current.ebirDirectory, 'startup');

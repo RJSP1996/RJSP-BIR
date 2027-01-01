@@ -111,6 +111,36 @@ function isRealFile(filePath: string): boolean {
   }
 }
 
+const SKIP_PROFILE_SCAN_DIRS = new Set([
+  'iaf_rdo_copy',
+  'saves',
+  'savefile',
+  'success',
+  'logfile',
+  'node_modules',
+  '.git',
+  'jre',
+  'java',
+  'bin',
+  'lib',
+  'help',
+  'docs',
+  'xslt',
+  'xsd',
+  'schema',
+  'schemas',
+  'fonts',
+  'images',
+  'img',
+  'css',
+  'js',
+  'classes',
+  'logs',
+  'temp',
+  'tmp',
+  'install',
+]);
+
 function isProfileCandidatePath(fullPath: string): boolean {
   const parts = fullPath.split(/[\\/]/).map((p) => p.toLowerCase());
   const base = parts[parts.length - 1] ?? '';
@@ -135,19 +165,23 @@ function collectProfileCandidateFiles(rootDir: string, depth = 0, out: string[] 
     return aPrio - bPrio || a.name.localeCompare(b.name);
   });
 
+  const insideProfileDir = rootDir
+    .split(/[\\/]/)
+    .some((part) => PROFILE_DIR_NAMES.has(part.toLowerCase()));
+
   for (const entry of sorted) {
     if (out.length >= MAX_SCAN_FILES) break;
     if (entry.isSymbolicLink()) continue;
     const full = path.resolve(rootDir, entry.name);
     if (!full.startsWith(rootDir + path.sep)) continue;
     if (entry.isDirectory()) {
-      // Skip obvious return archives unless we find nothing in profile dirs
       const lower = entry.name.toLowerCase();
-      if (lower === 'iaf_rdo_copy' || lower === 'saves' || lower === 'node_modules') continue;
+      if (SKIP_PROFILE_SCAN_DIRS.has(lower)) continue;
       collectProfileCandidateFiles(full, depth + 1, out);
     } else if (entry.isFile()) {
       const ext = path.extname(entry.name).toLowerCase();
-      if (PROFILE_EXTENSIONS.has(ext) && isProfileCandidatePath(full)) {
+      const allowedExt = PROFILE_EXTENSIONS.has(ext) || (insideProfileDir && ext === '');
+      if (allowedExt && isProfileCandidatePath(full)) {
         out.push(full);
       }
     }
@@ -331,6 +365,155 @@ function mapPairsToProfileRecord(
     zipCode: get('zipCode'),
     email: get('email'),
     contactNumber: get('contactNumber'),
+  };
+}
+
+function safeDecodeUriComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function cleanEbirDivValue(raw: string): string {
+  const decoded = safeDecodeUriComponent(raw).trim();
+  return decoded === '*' ? '' : decoded;
+}
+
+/**
+ * Parses official BIR eBIRForms profile XML files stored in C:\eBIRForms\profile\*.xml:
+ * <?xml version='1.0'?> <div>fn=PARIAN%2C%20RODOLFO%20PISTOfn=</div> <div>tin1=913tin1=</div> ...
+ */
+function inspectEbirDivProfileContent(
+  filePath: string,
+  content: string
+): { format: DetectedEbirProfileFormat; profiles: ParsedEbirProfileRecord[] } | null {
+  const cleaned = content.replace(/^\uFEFF/, '');
+  const divRe = /<div(?:\s[^>]*)?>([\s\S]*?)<\/div>/gi;
+  const pairs: Record<string, string> = {};
+  const orderedKeys: string[] = [];
+  let divCount = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = divRe.exec(cleaned)) !== null) {
+    const inner = m[1].trim();
+    const eq = inner.indexOf('=');
+    if (eq <= 0) continue;
+    const key = inner.slice(0, eq).trim();
+    if (!/^[A-Za-z0-9_.-]+$/.test(key)) continue;
+    let rawVal = inner.slice(eq + 1);
+    const trailingToken = `${key}=`;
+    if (rawVal.endsWith(trailingToken)) {
+      rawVal = rawVal.slice(0, rawVal.length - trailingToken.length);
+    }
+    const val = cleanEbirDivValue(rawVal);
+    pairs[key] = val;
+    if (!orderedKeys.includes(key)) orderedKeys.push(key);
+    divCount++;
+  }
+
+  if (divCount < 2) return null;
+
+  const lowerPairs: Record<string, string> = {};
+  for (const [k, v] of Object.entries(pairs)) {
+    lowerPairs[k.toLowerCase()] = v;
+  }
+
+  const pick = (...keys: string[]): string => {
+    for (const k of keys) {
+      const val = lowerPairs[k.toLowerCase()];
+      if (val !== undefined && val !== '') return val;
+    }
+    return '';
+  };
+
+  const tin1 = pick('tin1', 'confirmtin1', 'txttin1').replace(/\D/g, '');
+  const tin2 = pick('tin2', 'confirmtin2', 'txttin2').replace(/\D/g, '');
+  const tin3 = pick('tin3', 'confirmtin3', 'txttin3').replace(/\D/g, '');
+  const combinedSplitTin = `${tin1}${tin2}${tin3}`;
+  const rawTin = combinedSplitTin.length >= 9 ? combinedSplitTin : pick('tin', 'txttin', 'tptin');
+  const tin9 = normalizeTin(rawTin);
+
+  const rawBranch = pick('tin4', 'confirmtin4', 'branchcode', 'branch', 'txtbranchcode');
+  const branchDigits = rawBranch.replace(/\D/g, '');
+  const branchCode = (branchDigits || '00000').padStart(5, '0').slice(0, 5);
+
+  const lastName = pick('ln', 'lname', 'lastname', 'surname');
+  const firstName = pick('fname', 'firstname', 'givenname');
+  const middleName = pick('mn', 'mname', 'middlename');
+  const composedFromParts =
+    lastName || firstName || middleName
+      ? formatEbirTaxpayerName({ lastName, firstName, middleName })
+      : '';
+  const rawFullName = pick('fn', 'fullname', 'taxpayername', 'txttpname', 'regname', 'registeredname', 'name');
+  const fullName = composedFromParts || normalizeEbirIndividualName(rawFullName);
+
+  if (tin9.length !== 9 && !fullName) return null;
+
+  const fieldMap: Partial<Record<EbirProfileFieldKey, string>> = {};
+  if (combinedSplitTin.length >= 9 || 'tin1' in lowerPairs) {
+    fieldMap.tin = 'tin1+tin2+tin3';
+  } else if ('tin' in lowerPairs) {
+    fieldMap.tin = 'tin';
+  }
+  if ('tin4' in lowerPairs) fieldMap.branchCode = 'tin4';
+  if ('fn' in lowerPairs || rawFullName) fieldMap.fullName = 'fn';
+  if ('tn' in lowerPairs || 'tradename' in lowerPairs) fieldMap.tradeName = 'tn';
+  if ('rdo' in lowerPairs) fieldMap.rdoCode = 'rdo';
+  if ('lob' in lowerPairs) fieldMap.lineOfBusiness = 'lob';
+  if ('psic' in lowerPairs) fieldMap.psicCode = 'psic';
+  if ('regaddr' in lowerPairs) fieldMap.streetAddress = 'regAddr';
+  if ('brgy' in lowerPairs) fieldMap.barangay = 'brgy';
+  if ('city' in lowerPairs) fieldMap.cityMunicipality = 'city';
+  if ('prov' in lowerPairs) fieldMap.province = 'prov';
+  if ('zip' in lowerPairs) fieldMap.zipCode = 'zip';
+  if ('email' in lowerPairs || 'confirmemail' in lowerPairs) fieldMap.email = 'email';
+  if ('telno' in lowerPairs) fieldMap.contactNumber = 'telNo';
+
+  const declMatch = /^(<\?xml[^?]*\?>)/i.exec(cleaned.trimStart());
+  const rec: ParsedEbirProfileRecord = {
+    sourcePath: filePath,
+    tin: tin9.length === 9 ? formatTin(tin9) : rawTin,
+    branchCode,
+    fullName,
+    tradeName: pick('tn', 'tradename', 'businessname'),
+    rdoCode: pick('rdo', 'rdocode', 'txtrdo'),
+    lineOfBusiness: pick('lob', 'lineofbusiness'),
+    psicCode: pick('psic', 'psiccode'),
+    streetAddress: pick('regaddr', 'streetaddress', 'address', 'street'),
+    barangay: pick('brgy', 'barangay'),
+    cityMunicipality: pick('city', 'citymunicipality', 'municipality'),
+    province: pick('prov', 'province'),
+    zipCode: pick('zip', 'zipcode', 'postalcode'),
+    email: pick('email', 'confirmemail', 'emailaddress'),
+    contactNumber: pick('telno', 'contactnumber', 'contact', 'mobile', 'phone'),
+  };
+
+  return {
+    format: {
+      detected: true,
+      scannedDirectory: path.dirname(filePath),
+      sourcePath: filePath,
+      sourceFilename: path.basename(filePath),
+      format: 'ebir_div_xml',
+      xmlDeclaration: declMatch ? declMatch[1] : "<?xml version='1.0'?>",
+      containerTag: null,
+      entryTag: 'div',
+      usesAttributes: false,
+      delimiter: null,
+      hasHeader: false,
+      lineEnding: detectLineEnding(cleaned),
+      indent: '        ',
+      tinStyle: 'compact',
+      branchStyle: branchDigits.length === 3 ? '3digit' : '5digit',
+      filenamePattern: detectFilenamePattern(path.basename(filePath), false),
+      fieldMap,
+      sampleFilesScanned: 1,
+      sampleProfilesFound: 1,
+      notes: `Detected official eBIRForms profile XML (<div>key=val</div>) in ${path.basename(filePath)}.`,
+    },
+    profiles: [rec],
   };
 }
 
@@ -731,11 +914,35 @@ export function scanAndAdaptEbirProfiles(directories: string[]): {
   format: DetectedEbirProfileFormat;
   profiles: ParsedEbirProfileRecord[];
 } {
+  const expandedInputs: string[] = [];
+  for (const raw of directories) {
+    const trimmed = (raw || '').trim();
+    if (!trimmed || trimmed.includes('\0')) continue;
+    expandedInputs.push(trimmed);
+    const resolved = path.resolve(trimmed);
+    const base = path.basename(resolved).toLowerCase();
+    // If user configured a subfolder like C:\eBIRForms\IAF_RDO_Copy or saves, also check the root eBIRForms folder for profile/
+    if (base === 'iaf_rdo_copy' || base === 'saves' || base === 'savefile' || base === 'profile' || base === 'profiles') {
+      expandedInputs.push(path.dirname(resolved));
+    }
+  }
+
+  // On Windows, also discover top-level C:\eBIRForms* folders (e.g. C:\eBIRForms, C:\eBIRForms7.9.6)
+  if (process.platform === 'win32') {
+    try {
+      for (const entry of fs.readdirSync('C:\\', { withFileTypes: true })) {
+        if (entry.isDirectory() && /^ebirforms/i.test(entry.name)) {
+          expandedInputs.push(path.join('C:\\', entry.name));
+        }
+      }
+    } catch {
+      // Ignore inaccessible root
+    }
+  }
+
   const existingDirs = Array.from(
     new Set(
-      directories
-        .map((d) => d.trim())
-        .filter((d) => Boolean(d) && !d.includes('\0'))
+      expandedInputs
         .map((d) => path.resolve(d))
         .filter((d) => {
           try {
@@ -760,11 +967,14 @@ export function scanAndAdaptEbirProfiles(directories: string[]): {
   let bestFormat: DetectedEbirProfileFormat | null = null;
   const allProfiles: ParsedEbirProfileRecord[] = [];
   const seenTins = new Set<string>();
+  const seenFiles = new Set<string>();
   let totalFilesScanned = 0;
 
   for (const dir of existingDirs) {
     const candidates = collectProfileCandidateFiles(dir);
     for (const filePath of candidates) {
+      if (seenFiles.has(filePath)) continue;
+      seenFiles.add(filePath);
       if (!isRealFile(filePath)) continue;
       totalFilesScanned++;
       let content: string;
@@ -775,6 +985,7 @@ export function scanAndAdaptEbirProfiles(directories: string[]): {
       }
 
       const detected =
+        inspectEbirDivProfileContent(filePath, content) ||
         inspectXmlProfileContent(filePath, content) ||
         inspectJsonProfileContent(filePath, content) ||
         inspectKeyValueContent(filePath, content) ||
@@ -784,7 +995,8 @@ export function scanAndAdaptEbirProfiles(directories: string[]): {
 
       if (
         !bestFormat ||
-        (detected.format.format === 'xml_shared' && bestFormat.format !== 'xml_shared') ||
+        (detected.format.format === 'ebir_div_xml' && bestFormat.format !== 'ebir_div_xml') ||
+        (detected.format.format === 'xml_shared' && bestFormat.format !== 'xml_shared' && bestFormat.format !== 'ebir_div_xml') ||
         (detected.profiles.length > bestFormat.sampleProfilesFound)
       ) {
         bestFormat = detected.format;
@@ -888,6 +1100,86 @@ export function writeProfileInAdaptedFormat(
 
   try {
     const eol = fmt.lineEnding;
+
+    if (fmt.format === 'ebir_div_xml') {
+      const targetDir = path.dirname(fmt.sourcePath);
+      const br5 = formatBranchForEbir(profile.branchCode, '5digit');
+      let targetPath = path.join(targetDir, `${tin9}${br5}.xml`);
+
+      // Check if an existing eBIRForms profile XML in the folder already belongs to this TIN
+      try {
+        for (const fname of fs.readdirSync(targetDir)) {
+          if (!fname.toLowerCase().endsWith('.xml')) continue;
+          const candidate = path.join(targetDir, fname);
+          if (!isRealFile(candidate)) continue;
+          const raw = fs.readFileSync(candidate, 'utf8');
+          const parsed = inspectEbirDivProfileContent(candidate, raw);
+          if (parsed && parsed.profiles[0] && normalizeTin(parsed.profiles[0].tin) === tin9) {
+            targetPath = candidate;
+            break;
+          }
+        }
+      } catch {
+        // Fallback to generated filename
+      }
+
+      const exists = fs.existsSync(targetPath);
+      let existingFormType = profile.requiredForms[0] || '';
+      if (exists) {
+        try {
+          const existingRaw = fs.readFileSync(targetPath, 'utf8');
+          const ftMatch = /<div>formType=([^<]*?)formType=<\/div>/i.exec(existingRaw);
+          if (ftMatch && ftMatch[1]) {
+            existingFormType = safeDecodeUriComponent(ftMatch[1]);
+          }
+        } catch {
+          // Ignore read error
+        }
+      }
+
+      const addrParts = [
+        profile.streetAddress,
+        profile.barangay,
+        profile.cityMunicipality,
+        profile.province,
+      ]
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .join(', ');
+
+      const fullName = profile.classification.startsWith('Non-Individual')
+        ? profile.fullName.trim()
+        : normalizeEbirIndividualName(profile.fullName);
+
+      const kvPairs: [string, string][] = [
+        ['fn', fullName],
+        ['tin1', tin9.slice(0, 3)],
+        ['tin2', tin9.slice(3, 6)],
+        ['tin3', tin9.slice(6, 9)],
+        ['tin4', br5],
+        ['rdo', profile.rdoCode.trim() || '*'],
+        ['lob', profile.lineOfBusiness.trim() || '*'],
+        ['regAddr', addrParts || '*'],
+        ['zip', profile.zipCode.trim() || '*'],
+        ['telNo', profile.contactNumber.trim() || '*'],
+        ['email', profile.email.trim()],
+        ['confirmtin1', tin9.slice(0, 3)],
+        ['confirmtin2', tin9.slice(3, 6)],
+        ['confirmtin3', tin9.slice(6, 9)],
+        ['confirmtin4', br5],
+        ['confirmemail', profile.email.trim()],
+      ];
+      if (existingFormType) {
+        kvPairs.push(['formType', existingFormType]);
+      }
+
+      const enc = (v: string) => (v === '*' ? '*' : encodeURIComponent(v));
+      const decl = fmt.xmlDeclaration || "<?xml version='1.0'?>";
+      const divs = kvPairs.map(([k, v]) => `<div>${k}=${enc(v)}${k}=</div>`).join('        ');
+      const output = `${decl}        ${divs}                All Rights Reserved BIR 2014.${eol}`;
+      fs.writeFileSync(targetPath, output, 'utf8');
+      return { ok: true, action: exists ? 'updated' : 'created', path: targetPath };
+    }
 
     if (fmt.format === 'xml_shared' && fmt.containerTag && fmt.entryTag) {
       const content = fs.readFileSync(fmt.sourcePath, 'utf8');

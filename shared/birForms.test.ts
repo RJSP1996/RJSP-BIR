@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   computeAnnualComplianceCalendar,
   computeUpcomingObligations,
+  extractFormRevision,
   formatEbirTaxpayerName,
   formatPhp,
   formatTin,
@@ -32,12 +33,21 @@ test('RDO_PRESETS includes RDO 009 La Trinidad and complete unique active codes'
   assert.ok(codes.has('125'));
 });
 
-test('normalizeFormCode handles eBIRForms aliases', () => {
+test('normalizeFormCode handles eBIRForms aliases and v20xx form revisions', () => {
   assert.equal(normalizeFormCode('BIR Form 1701Q'), '1701Q');
+  assert.equal(normalizeFormCode('1701Qv2018'), '1701Q');
+  assert.equal(normalizeFormCode('2551Qv2018'), '2551Q');
+  assert.equal(normalizeFormCode('1600PTv2018'), '1600-PT');
+  assert.equal(normalizeFormCode('1600VTv2018'), '1600-VT');
   assert.equal(normalizeFormCode('0619e'), '0619-E');
   assert.equal(normalizeFormCode('1601eq'), '1601-EQ');
+  assert.equal(normalizeFormCode('1601fq'), '1601-FQ');
   assert.equal(normalizeFormCode('1702rt'), '1702-RT');
   assert.equal(normalizeFormCode('2551q'), '2551Q');
+
+  assert.equal(extractFormRevision('1600PTv2018'), 'v2018');
+  assert.equal(extractFormRevision('1701Qv2018'), 'v2018');
+  assert.equal(extractFormRevision('0619E'), '');
 });
 
 test('normalizeTin and formatTin produce consistent BIR formatting', () => {

@@ -13,6 +13,7 @@ import type { DetectedDirectory, ScanLogEntry } from '../shared/types.ts';
 import {
   addScanLog,
   getProfile,
+  listProfiles,
   upsertFiledReturn,
 } from './db.ts';
 
@@ -39,6 +40,11 @@ const SKIP_SCAN_DIRS = new Set([
   'js',
   'classes',
   'logs',
+  'logfile',
+  'profile',
+  'profiles',
+  'taxpayer',
+  'taxpayers',
   'temp',
   'tmp',
   'install',
@@ -49,15 +55,31 @@ export function getCandidateEbirDirectories(): { path: string; label: string }[]
   const list: { path: string; label: string }[] = [];
 
   if (process.platform === 'win32') {
-    list.push(
-      { path: 'C:\\eBIRForms', label: 'eBIRForms Installation (C:\\eBIRForms)' },
-      { path: 'C:\\eBIRForms\\IAF_RDO_Copy', label: 'eBIRForms Default (IAF_RDO_Copy)' },
-      { path: 'C:\\eBIRForms\\saves', label: 'eBIRForms Default (saves)' },
-      { path: 'C:\\Program Files (x86)\\eBIRForms', label: 'Program Files (x86) eBIRForms' },
-      { path: 'C:\\Program Files\\eBIRForms', label: 'Program Files eBIRForms' },
-      { path: 'D:\\eBIRForms', label: 'Secondary Drive (D:\\eBIRForms)' },
-      { path: path.join(home, 'Documents', 'eBIRForms'), label: 'Documents\\eBIRForms' }
-    );
+    const seen = new Set<string>();
+    const pushUnique = (p: string, label: string) => {
+      const key = p.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push({ path: p, label });
+      }
+    };
+    pushUnique('C:\\eBIRForms', 'eBIRForms Installation (C:\\eBIRForms)');
+    try {
+      for (const entry of fs.readdirSync('C:\\', { withFileTypes: true })) {
+        if (entry.isDirectory() && /^ebirforms/i.test(entry.name) && entry.name.toLowerCase() !== 'ebirforms') {
+          const full = path.join('C:\\', entry.name);
+          pushUnique(full, `eBIRForms Installation (${full})`);
+        }
+      }
+    } catch {
+      // Ignore inaccessible root
+    }
+    pushUnique('C:\\eBIRForms\\IAF_RDO_Copy', 'eBIRForms Default (IAF_RDO_Copy)');
+    pushUnique('C:\\eBIRForms\\saves', 'eBIRForms Default (saves)');
+    pushUnique('C:\\Program Files (x86)\\eBIRForms', 'Program Files (x86) eBIRForms');
+    pushUnique('C:\\Program Files\\eBIRForms', 'Program Files eBIRForms');
+    pushUnique('D:\\eBIRForms', 'Secondary Drive (D:\\eBIRForms)');
+    pushUnique(path.join(home, 'Documents', 'eBIRForms'), 'Documents\\eBIRForms');
   } else {
     list.push(
       { path: path.join(home, 'eBIRForms'), label: 'Home eBIRForms Installation' },
@@ -207,6 +229,21 @@ export function scanDirectoryAndSync(
   const resolvedDir = resolvedInput;
   const xmlFiles = Array.from(xmlSet);
   const profileTin = normalizeTin(profile.tin);
+  const allProfiles = listProfiles();
+  const profileByTinBranch = new Map<string, { id: number; fullName: string }>();
+  const profileByTin = new Map<string, { id: number; fullName: string }>();
+  for (const p of allProfiles) {
+    const pTin = normalizeTin(p.tin);
+    if (pTin.length !== 9) continue;
+    const branchKey = `${pTin}:${(p.branchCode || '00000').padStart(5, '0')}`;
+    const entry = { id: p.id, fullName: p.fullName };
+    if (!profileByTinBranch.has(branchKey) || p.id === profile.id) {
+      profileByTinBranch.set(branchKey, entry);
+    }
+    if (!profileByTin.has(pTin) || p.id === profile.id) {
+      profileByTin.set(pTin, entry);
+    }
+  }
 
   let filedImported = 0;
   let filedUpdated = 0;
@@ -223,7 +260,10 @@ export function scanDirectoryAndSync(
       }
       const content = fs.readFileSync(fullPath, 'utf8');
       const fileHash = hashContent(content);
-      const parsed = parseEbirXml(content, path.basename(fullPath), fullPath, fileHash);
+      const mtimeIso = stat.mtime instanceof Date && Number.isFinite(stat.mtime.getTime())
+        ? stat.mtime.toISOString().slice(0, 10)
+        : undefined;
+      const parsed = parseEbirXml(content, path.basename(fullPath), fullPath, fileHash, mtimeIso);
 
       if (!parsed.isValidXml) {
         invalidSkipped++;
@@ -233,18 +273,30 @@ export function scanDirectoryAndSync(
         draftsExcluded++;
         continue;
       }
-      if (
-        profile.matchTinOnSync &&
-        profileTin.length === 9 &&
-        parsed.rawTin &&
-        parsed.rawTin.length === 9 &&
-        parsed.rawTin !== profileTin
-      ) {
+
+      let targetProfileId = profile.id;
+      if (parsed.rawTin && parsed.rawTin.length === 9) {
+        const matchedProfile =
+          profileByTinBranch.get(`${parsed.rawTin}:${parsed.record.branchCode}`) ??
+          profileByTin.get(parsed.rawTin);
+
+        if (matchedProfile) {
+          targetProfileId = matchedProfile.id;
+          if (parsed.record.taxpayerName === 'Unknown Taxpayer' && matchedProfile.fullName) {
+            parsed.record.taxpayerName = matchedProfile.fullName;
+          }
+        } else if (profile.id <= 0 || (profile.matchTinOnSync && profileTin.length === 9 && parsed.rawTin !== profileTin)) {
+          nonMatchingTinExcluded++;
+          continue;
+        }
+      }
+
+      if (targetProfileId <= 0) {
         nonMatchingTinExcluded++;
         continue;
       }
 
-      const action = upsertFiledReturn(parsed.record);
+      const action = upsertFiledReturn(parsed.record, targetProfileId);
       if (action === 'inserted') filedImported++;
       else filedUpdated++;
     } catch {
@@ -360,7 +412,7 @@ export function refreshDirectoryWatcher(): void {
   }
 
   try {
-    activeWatcher = fs.watch(target, { recursive: false }, (_eventType, filename) => {
+    activeWatcher = fs.watch(target, { recursive: process.platform === 'win32' }, (_eventType, filename) => {
       if (!filename) return;
       const lower = filename.toLowerCase();
       if (!lower.endsWith('.xml') && !lower.endsWith('.ebir')) return;

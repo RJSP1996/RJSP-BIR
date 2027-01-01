@@ -184,7 +184,7 @@ export function ProfilesView({
           rank[a.complianceStatus] - rank[b.complianceStatus] ||
           b.overdueCount - a.overdueCount ||
           b.dueSoonCount - a.dueSoonCount ||
-          (a.fullName || 'Untitled').localeCompare(b.fullName || 'Untitled')
+          (a.fullName || a.tin || '').localeCompare(b.fullName || b.tin || '')
         );
       });
   }, [profileOverviews, search, filter]);
@@ -375,7 +375,9 @@ export function ProfilesView({
         {filteredProfiles.length === 0 ? (
           <div className="p-8 text-center">
             <p className="text-sm text-[var(--text-secondary)]">
-              No taxpayer profiles match your current filter.
+              {profileOverviews.length === 0
+                ? 'No taxpayer profiles have been added or imported yet.'
+                : 'No taxpayer profiles match your current filter.'}
             </p>
             {(search || filter !== 'all') && (
               <button
@@ -413,7 +415,7 @@ export function ProfilesView({
                         type="button"
                         onClick={() => toggleExpanded(p.id)}
                         aria-expanded={isExpanded}
-                        aria-label={`${isExpanded ? 'Collapse' : 'Expand'} filing status for ${p.fullName || 'Untitled Profile'}`}
+                        aria-label={`${isExpanded ? 'Collapse' : 'Expand'} filing status for ${p.fullName || p.tin || 'Taxpayer Profile'}`}
                         className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] lg:mt-0"
                       >
                         {isExpanded ? (
@@ -430,7 +432,7 @@ export function ProfilesView({
                             onClick={() => toggleExpanded(p.id)}
                             className="truncate text-left text-[13.5px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent)]"
                           >
-                            {p.fullName || 'Untitled Profile'}
+                            {p.fullName || (p.tin ? `TIN ${formatTin(p.tin, p.branchCode)}` : 'Taxpayer Profile')}
                           </button>
                           {isActive && (
                             <span className="font-mono-num text-[10px] font-medium uppercase tracking-wider text-[var(--accent)]">
@@ -513,7 +515,7 @@ export function ProfilesView({
 
                         <button
                           type="button"
-                          aria-label={`Delete profile ${p.fullName || 'Untitled Profile'}`}
+                          aria-label={`Delete profile ${p.fullName || p.tin || 'Taxpayer Profile'}`}
                           onClick={() => onRequestDeleteProfile(p.id, p.fullName)}
                           className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-red-500/15 hover:text-red-300"
                         >

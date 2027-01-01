@@ -8,7 +8,18 @@
 
 'use strict';
 
-const { app, BrowserWindow, dialog, ipcMain, Notification, screen, shell } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  Notification,
+  screen,
+  shell,
+  Tray,
+} = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -22,6 +33,14 @@ const MIN_WIDTH = 920;
 const MIN_HEIGHT = 600;
 
 let mainWindow = null;
+let tray = null;
+let isQuitting = false;
+let hasShownTrayHint = false;
+let desktopPrefs = {
+  launchOnStartup: true,
+  minimizeToTray: true,
+};
+const launchedAtStartup = process.argv.includes('--startup');
 let serverProcess = null;
 let serverPort = 0;
 let serverExitInfo = null;
@@ -30,7 +49,8 @@ let serverLogPath = '';
 
 let appDataRoot = '';
 let browserDataDir = '';
-let usedInstallDirStorage = true;
+let storageMode = 'persistent-appdata';
+let migratedFromDir = '';
 let storageFallbackReason = '';
 
 function getInstallDir() {
@@ -43,6 +63,12 @@ function isDirWritable(dir) {
     const probe = path.join(dir, `.write-test-${process.pid}-${Date.now()}`);
     fs.writeFileSync(probe, 'ok', 'utf8');
     fs.unlinkSync(probe);
+    for (const fname of ['rjsp-bir.sqlite', 'rjsp-bir.sqlite-wal', 'rjsp-bir.sqlite-shm']) {
+      const dbFile = path.join(dir, fname);
+      if (fs.existsSync(dbFile)) {
+        fs.accessSync(dbFile, fs.constants.R_OK | fs.constants.W_OK);
+      }
+    }
     return true;
   } catch {
     return false;
@@ -63,75 +89,136 @@ function copyDirRecursiveIfMissing(srcDir, destDir) {
   }
 }
 
-function migrateLegacyAppData(legacyUserDataDir, targetDataDir) {
-  try {
-    if (!legacyUserDataDir || path.resolve(legacyUserDataDir) === path.resolve(targetDataDir)) {
-      return;
-    }
-    const targetDb = path.join(targetDataDir, 'rjsp-bir.sqlite');
-    if (fs.existsSync(targetDb)) return;
+function hasDatabaseFile(dir) {
+  return Boolean(dir && fs.existsSync(path.join(dir, 'rjsp-bir.sqlite')));
+}
 
-    const legacyDbDir = path.join(legacyUserDataDir, 'database');
-    const legacyDb = path.join(legacyDbDir, 'rjsp-bir.sqlite');
-    if (fs.existsSync(legacyDb)) {
-      fs.mkdirSync(targetDataDir, { recursive: true });
-      for (const suffix of ['', '-wal', '-shm']) {
-        const src = `${legacyDb}${suffix}`;
-        const dest = `${targetDb}${suffix}`;
-        if (fs.existsSync(src) && !fs.existsSync(dest)) {
-          fs.copyFileSync(src, dest);
+function migrateDatabaseDir(srcDir, destDir) {
+  try {
+    if (!srcDir || path.resolve(srcDir) === path.resolve(destDir)) {
+      return false;
+    }
+    if (!hasDatabaseFile(srcDir) || hasDatabaseFile(destDir)) {
+      return false;
+    }
+
+    fs.mkdirSync(destDir, { recursive: true });
+    // Remove any stale WAL/SHM before copying a database snapshot
+    for (const staleSuffix of ['-wal', '-shm']) {
+      const stale = path.join(destDir, `rjsp-bir.sqlite${staleSuffix}`);
+      if (fs.existsSync(stale)) {
+        try {
+          fs.unlinkSync(stale);
+        } catch {
+          // Non-fatal
         }
       }
-      copyDirRecursiveIfMissing(
-        path.join(legacyDbDir, 'attachments'),
-        path.join(targetDataDir, 'attachments')
-      );
     }
 
-    const legacyWindowState = path.join(legacyUserDataDir, 'window-state.json');
-    const targetWindowState = path.join(targetDataDir, 'window-state.json');
-    if (fs.existsSync(legacyWindowState) && !fs.existsSync(targetWindowState)) {
-      fs.copyFileSync(legacyWindowState, targetWindowState);
+    for (const suffix of ['', '-wal', '-shm']) {
+      const src = path.join(srcDir, `rjsp-bir.sqlite${suffix}`);
+      const dest = path.join(destDir, `rjsp-bir.sqlite${suffix}`);
+      if (fs.existsSync(src)) {
+        fs.copyFileSync(src, dest);
+      }
     }
+
+    copyDirRecursiveIfMissing(
+      path.join(srcDir, 'attachments'),
+      path.join(destDir, 'attachments')
+    );
+
+    for (const stateFile of ['window-state.json', 'desktop-settings.json']) {
+      const src = path.join(srcDir, stateFile);
+      const dest = path.join(destDir, stateFile);
+      if (fs.existsSync(src) && !fs.existsSync(dest)) {
+        try {
+          fs.copyFileSync(src, dest);
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
+    return true;
   } catch {
-    // Non-fatal migration attempt; app still launches cleanly
+    return false;
   }
 }
 
-function configurePortableStoragePaths() {
-  const legacyUserDataDir = app.getPath('userData');
-  const installDataDir = path.join(getInstallDir(), 'data');
-
-  if (isDirWritable(installDataDir)) {
-    appDataRoot = installDataDir;
-    browserDataDir = path.join(installDataDir, 'browser');
-    usedInstallDirStorage = true;
-    migrateLegacyAppData(legacyUserDataDir, installDataDir);
-  } else {
-    appDataRoot = path.join(legacyUserDataDir, 'data');
-    browserDataDir = legacyUserDataDir;
-    usedInstallDirStorage = false;
-    storageFallbackReason = `Install directory is not writable: ${installDataDir}`;
-    fs.mkdirSync(appDataRoot, { recursive: true });
-    // If a previous elevated launch wrote data into <install-dir>\data, copy it safely (read-only)
-    if (fs.existsSync(installDataDir)) {
-      migrateLegacyAppData(installDataDir, appDataRoot);
-      const installDb = path.join(installDataDir, 'rjsp-bir.sqlite');
-      const targetDb = path.join(appDataRoot, 'rjsp-bir.sqlite');
-      if (fs.existsSync(installDb) && !fs.existsSync(targetDb)) {
-        for (const suffix of ['', '-wal', '-shm']) {
-          const src = `${installDb}${suffix}`;
-          const dest = `${targetDb}${suffix}`;
-          if (fs.existsSync(src) && !fs.existsSync(dest)) {
-            try {
-              fs.copyFileSync(src, dest);
-            } catch {
-              // Non-fatal
-            }
-          }
+function copyMissingPreferences(srcDirs, destDir) {
+  for (const srcDir of srcDirs) {
+    if (!srcDir || path.resolve(srcDir) === path.resolve(destDir)) continue;
+    for (const stateFile of ['window-state.json', 'desktop-settings.json']) {
+      const src = path.join(srcDir, stateFile);
+      const dest = path.join(destDir, stateFile);
+      if (fs.existsSync(src) && !fs.existsSync(dest)) {
+        try {
+          fs.copyFileSync(src, dest);
+        } catch {
+          // Non-fatal
         }
       }
     }
+  }
+}
+
+function configureStoragePaths() {
+  // Always capture Electron's default per-user roaming data directory BEFORE overriding userData
+  const baseUserDataDir = app.getPath('userData');
+  const persistentDataDir = path.join(baseUserDataDir, 'data');
+  const installDataDir = path.join(getInstallDir(), 'data');
+  const legacyDbDir = path.join(baseUserDataDir, 'database');
+  const localAppDataRoot = process.env.LOCALAPPDATA
+    ? path.join(process.env.LOCALAPPDATA, 'RJSP BIR')
+    : baseUserDataDir;
+  const upgradeBackupDir = path.join(localAppDataRoot, 'upgrade-backup');
+
+  if (isDirWritable(persistentDataDir)) {
+    appDataRoot = persistentDataDir;
+    browserDataDir = path.join(persistentDataDir, 'browser');
+    storageMode = 'persistent-appdata';
+
+    // One-time safe migration into persistent %APPDATA%\RJSP BIR\data\ (never overwrites existing DB)
+    if (!hasDatabaseFile(persistentDataDir)) {
+      const migrationSources = [installDataDir, upgradeBackupDir, legacyDbDir];
+      for (const candidate of migrationSources) {
+        if (migrateDatabaseDir(candidate, persistentDataDir)) {
+          migratedFromDir = candidate;
+          break;
+        }
+      }
+    }
+    copyMissingPreferences([installDataDir, upgradeBackupDir, baseUserDataDir], persistentDataDir);
+  } else if (isDirWritable(installDataDir)) {
+    appDataRoot = installDataDir;
+    browserDataDir = path.join(installDataDir, 'browser');
+    storageMode = 'install-dir-fallback';
+    storageFallbackReason = `Persistent user data directory is not writable: ${persistentDataDir}`;
+    if (!hasDatabaseFile(installDataDir)) {
+      for (const candidate of [upgradeBackupDir, legacyDbDir]) {
+        if (migrateDatabaseDir(candidate, installDataDir)) {
+          migratedFromDir = candidate;
+          break;
+        }
+      }
+    }
+    copyMissingPreferences([upgradeBackupDir, baseUserDataDir], installDataDir);
+  } else {
+    appDataRoot = path.join(localAppDataRoot, 'data');
+    browserDataDir = baseUserDataDir;
+    storageMode = 'localappdata-fallback';
+    storageFallbackReason = `Neither ${persistentDataDir} nor ${installDataDir} is writable.`;
+    fs.mkdirSync(appDataRoot, { recursive: true });
+    if (!hasDatabaseFile(appDataRoot)) {
+      for (const candidate of [installDataDir, upgradeBackupDir, legacyDbDir]) {
+        if (migrateDatabaseDir(candidate, appDataRoot)) {
+          migratedFromDir = candidate;
+          break;
+        }
+      }
+    }
+    copyMissingPreferences([installDataDir, upgradeBackupDir, baseUserDataDir], appDataRoot);
   }
 
   fs.mkdirSync(browserDataDir, { recursive: true });
@@ -143,20 +230,190 @@ if (process.platform === 'win32') {
   app.setAppUserModelId(APP_ID);
 }
 
-// Configure install-directory storage before single-instance lock & Chromium startup
-configurePortableStoragePaths();
+// Configure persistent user-data storage (outside install dir) before single-instance lock & Chromium startup
+configureStoragePaths();
 
 // Single-instance lock so user data / SQLite DB is never opened twice
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+  app.on('second-instance', (_event, argv) => {
+    if (!Array.isArray(argv) || !argv.includes('--startup')) {
+      showMainWindow();
     }
   });
+}
+
+function getDesktopPrefsPath() {
+  return path.join(appDataRoot, 'desktop-settings.json');
+}
+
+function isLoginItemSupported() {
+  return process.platform === 'win32' || process.platform === 'darwin';
+}
+
+function loadDesktopPrefs() {
+  const file = getDesktopPrefsPath();
+  const defaults = { launchOnStartup: true, minimizeToTray: true };
+  try {
+    if (!fs.existsSync(file)) {
+      desktopPrefs = { ...defaults };
+      fs.writeFileSync(file, JSON.stringify(desktopPrefs, null, 2), 'utf8');
+      return desktopPrefs;
+    }
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    desktopPrefs = {
+      launchOnStartup:
+        parsed.launchOnStartup !== undefined ? Boolean(parsed.launchOnStartup) : true,
+      minimizeToTray:
+        parsed.minimizeToTray !== undefined ? Boolean(parsed.minimizeToTray) : true,
+    };
+  } catch {
+    desktopPrefs = { ...defaults };
+  }
+  return desktopPrefs;
+}
+
+function saveDesktopPrefs(patch) {
+  desktopPrefs = {
+    launchOnStartup:
+      patch?.launchOnStartup !== undefined
+        ? Boolean(patch.launchOnStartup)
+        : desktopPrefs.launchOnStartup,
+    minimizeToTray:
+      patch?.minimizeToTray !== undefined
+        ? Boolean(patch.minimizeToTray)
+        : desktopPrefs.minimizeToTray,
+  };
+  try {
+    fs.writeFileSync(getDesktopPrefsPath(), JSON.stringify(desktopPrefs, null, 2), 'utf8');
+  } catch {
+    // Non-fatal persistence error
+  }
+  return desktopPrefs;
+}
+
+function applyLoginItemSetting(enabled) {
+  if (!isLoginItemSupported()) return false;
+  try {
+    const args = app.isPackaged ? ['--startup'] : [app.getAppPath(), '--startup'];
+    app.setLoginItemSettings({
+      openAtLogin: Boolean(enabled),
+      path: process.execPath,
+      args,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getTrayIconImage() {
+  const candidates = [
+    path.join(app.getAppPath(), 'build', 'icons', 'icon-32.png'),
+    path.join(app.getAppPath(), 'dist', 'icon-32.png'),
+    path.join(app.getAppPath(), 'public', 'icon-32.png'),
+    path.join(app.getAppPath(), 'build', 'icon.ico'),
+    path.join(process.resourcesPath || '', 'build', 'icon.ico'),
+    path.join(app.getAppPath(), 'build', 'icons', 'icon-256.png'),
+  ];
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) {
+      const img = nativeImage.createFromPath(candidate);
+      if (!img.isEmpty()) return img;
+    }
+  }
+  return nativeImage.createEmpty();
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+}
+
+function hideMainWindowToTray() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  saveWindowState(mainWindow);
+  mainWindow.hide();
+  if (!hasShownTrayHint && Notification.isSupported()) {
+    hasShownTrayHint = true;
+    try {
+      const notification = new Notification({
+        title: 'RJSP BIR is running in the system tray',
+        body: 'Click the RJSP BIR tray icon to reopen, or right-click and choose Quit RJSP BIR to exit.',
+        icon: getAppIconPath(),
+        silent: true,
+      });
+      notification.on('click', () => showMainWindow());
+      notification.show();
+    } catch {
+      // Ignore notification errors
+    }
+  }
+}
+
+function notifyRendererDesktopPrefs() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('desktop:prefs-changed', {
+      ...desktopPrefs,
+      loginItemSupported: isLoginItemSupported(),
+    });
+  }
+}
+
+function updateTrayMenu() {
+  if (!tray) return;
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'Open RJSP BIR',
+      click: () => showMainWindow(),
+    },
+    { type: 'separator' },
+    {
+      label: 'Start Automatically on Login',
+      type: 'checkbox',
+      checked: desktopPrefs.launchOnStartup,
+      enabled: isLoginItemSupported(),
+      click: (item) => {
+        saveDesktopPrefs({ launchOnStartup: item.checked });
+        applyLoginItemSetting(desktopPrefs.launchOnStartup);
+        updateTrayMenu();
+        notifyRendererDesktopPrefs();
+      },
+    },
+    {
+      label: 'Minimize to System Tray on Close',
+      type: 'checkbox',
+      checked: desktopPrefs.minimizeToTray,
+      click: (item) => {
+        saveDesktopPrefs({ minimizeToTray: item.checked });
+        updateTrayMenu();
+        notifyRendererDesktopPrefs();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit RJSP BIR',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function createTray() {
+  if (tray) return tray;
+  tray = new Tray(getTrayIconImage());
+  tray.setToolTip('RJSP BIR — Tax Profile & Compliance Tracker');
+  tray.on('click', () => showMainWindow());
+  tray.on('double-click', () => showMainWindow());
+  updateTrayMenu();
+  return tray;
 }
 
 function getBoundsStatePath() {
@@ -335,7 +592,7 @@ function startLocalBackend(port) {
   const spawnArgs = useBundled ? [bundledEntry] : ['--experimental-strip-types', tsEntry];
 
   appendServerLog(
-    `[launch] runtime=${process.execPath} node=${process.versions.node} electron=${process.versions.electron || 'n/a'} entry=${useBundled ? bundledEntry : tsEntry} cwd=${appRoot} dataDir=${dataDir} installDirStorage=${usedInstallDirStorage}\n`
+    `[launch] runtime=${process.execPath} node=${process.versions.node} electron=${process.versions.electron || 'n/a'} entry=${useBundled ? bundledEntry : tsEntry} cwd=${appRoot} dataDir=${dataDir} storageMode=${storageMode}${migratedFromDir ? ` migratedFrom=${migratedFromDir}` : ''}\n`
   );
   if (storageFallbackReason) {
     appendServerLog(`[storage-warning] ${storageFallbackReason}\n`);
@@ -405,7 +662,43 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('window:close', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (desktopPrefs.minimizeToTray) {
+      hideMainWindowToTray();
+    } else {
+      isQuitting = true;
+      mainWindow.close();
+    }
+  });
+
+  ipcMain.handle('desktop:get-prefs', () => {
+    return {
+      ...desktopPrefs,
+      loginItemSupported: isLoginItemSupported(),
+    };
+  });
+
+  ipcMain.handle('desktop:set-prefs', (_event, patch) => {
+    const prevLaunch = desktopPrefs.launchOnStartup;
+    saveDesktopPrefs(patch && typeof patch === 'object' ? patch : {});
+    if (desktopPrefs.launchOnStartup !== prevLaunch) {
+      applyLoginItemSetting(desktopPrefs.launchOnStartup);
+    }
+    updateTrayMenu();
+    return {
+      ...desktopPrefs,
+      loginItemSupported: isLoginItemSupported(),
+    };
+  });
+
+  ipcMain.handle('desktop:hide-to-tray', () => {
+    hideMainWindowToTray();
+    return true;
+  });
+
+  ipcMain.handle('desktop:quit', () => {
+    isQuitting = true;
+    app.quit();
   });
 
   ipcMain.handle('dialog:select-folder', async () => {
@@ -510,7 +803,9 @@ async function createWindow() {
   mainWindow.once('ready-to-show', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       applyAdaptiveZoom();
-      mainWindow.show();
+      if (!(launchedAtStartup && desktopPrefs.minimizeToTray)) {
+        mainWindow.show();
+      }
     }
   });
 
@@ -529,7 +824,13 @@ async function createWindow() {
 
   mainWindow.on('resize', () => saveWindowState(mainWindow));
   mainWindow.on('move', () => saveWindowState(mainWindow));
-  mainWindow.on('close', () => saveWindowState(mainWindow));
+  mainWindow.on('close', (event) => {
+    saveWindowState(mainWindow);
+    if (!isQuitting && desktopPrefs.minimizeToTray) {
+      event.preventDefault();
+      hideMainWindowToTray();
+    }
+  });
 
   // Prevent navigation outside the local app origin
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -545,15 +846,28 @@ async function createWindow() {
 
 if (gotLock) {
   app.whenReady().then(() => {
+    loadDesktopPrefs();
+    applyLoginItemSetting(desktopPrefs.launchOnStartup);
     registerIpcHandlers();
+    createTray();
     createWindow().catch((err) => {
       dialog.showErrorBox('RJSP BIR Launch Error', err.message || 'Failed to open RJSP BIR window.');
+      isQuitting = true;
       app.quit();
     });
   });
 }
 
 app.on('before-quit', () => {
+  isQuitting = true;
+  if (tray) {
+    try {
+      tray.destroy();
+    } catch {
+      // Ignore tray cleanup errors
+    }
+    tray = null;
+  }
   if (serverProcess && !serverProcess.killed) {
     try {
       serverProcess.kill('SIGTERM');
@@ -565,5 +879,7 @@ app.on('before-quit', () => {
 });
 
 app.on('window-all-closed', () => {
-  app.quit();
+  if (isQuitting || !desktopPrefs.minimizeToTray) {
+    app.quit();
+  }
 });

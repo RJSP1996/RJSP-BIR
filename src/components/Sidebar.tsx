@@ -13,7 +13,6 @@ import {
   FileSpreadsheet,
   FolderSync,
   LayoutDashboard,
-  PiggyBank,
   Plus,
   Settings,
   Trash2,
@@ -30,7 +29,6 @@ export type NavTab =
   | 'profile'
   | 'returns'
   | 'calendar'
-  | 'savings'
   | 'reports'
   | 'sync'
   | 'settings';
@@ -41,7 +39,6 @@ export const NAV_ITEMS: { id: NavTab; label: string; title: string; icon: typeof
   { id: 'profile', label: 'Taxpayer Profile', title: 'Taxpayer Profile', icon: UserCheck },
   { id: 'returns', label: 'Filed Returns', title: 'Filed Returns', icon: FileCheck2 },
   { id: 'calendar', label: 'Calendar', title: 'Compliance Calendar', icon: CalendarDays },
-  { id: 'savings', label: 'Tax Savings', title: 'Tax Savings Tracker', icon: PiggyBank },
   { id: 'reports', label: 'Reports', title: 'Exportable Reports', icon: FileSpreadsheet },
   { id: 'sync', label: 'eBIRForms Sync', title: 'eBIRForms Auto-Sync', icon: FolderSync },
   { id: 'settings', label: 'Settings', title: 'Application Settings', icon: Settings },
@@ -183,63 +180,69 @@ export function Sidebar({
                 Taxpayer Profiles ({profiles.length})
               </div>
 
-              <ul className="max-h-48 space-y-0.5 overflow-y-auto py-0.5">
-                {profiles.map((p) => {
-                  const isActive = p.id === activeProfileId;
-                  return (
-                    <li key={p.id} className="group flex items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={async () => {
-                          if (isActive) {
-                            setSwitcherOpen(false);
-                            return;
-                          }
-                          setBusy(true);
-                          try {
-                            await onSwitchProfile(p.id);
-                            setSwitcherOpen(false);
-                          } finally {
-                            setBusy(false);
-                          }
-                        }}
-                        className={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs ${
-                          isActive
-                            ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <Check
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            isActive ? 'text-[var(--accent)] opacity-100' : 'opacity-0'
+              {profiles.length === 0 ? (
+                <div className="px-2 py-2 text-[11px] text-[var(--text-muted)]">
+                  No taxpayer profiles yet.
+                </div>
+              ) : (
+                <ul className="max-h-48 space-y-0.5 overflow-y-auto py-0.5">
+                  {profiles.map((p) => {
+                    const isActive = p.id === activeProfileId;
+                    return (
+                      <li key={p.id} className="group flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={async () => {
+                            if (isActive) {
+                              setSwitcherOpen(false);
+                              return;
+                            }
+                            setBusy(true);
+                            try {
+                              await onSwitchProfile(p.id);
+                              setSwitcherOpen(false);
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          className={`flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs ${
+                            isActive
+                              ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
                           }`}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-medium">
-                            {p.fullName || 'Untitled Profile'}
+                        >
+                          <Check
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              isActive ? 'text-[var(--accent)] opacity-100' : 'opacity-0'
+                            }`}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-medium">
+                              {p.fullName || (p.tin ? `TIN ${formatTin(p.tin, p.branchCode)}` : 'Taxpayer Profile')}
+                            </div>
+                            <div className="font-mono-num truncate text-[10px] text-[var(--text-muted)]">
+                              {p.tin ? formatTin(p.tin, p.branchCode) : 'No TIN set'}
+                            </div>
                           </div>
-                          <div className="font-mono-num truncate text-[10px] text-[var(--text-muted)]">
-                            {p.tin ? formatTin(p.tin, p.branchCode) : 'No TIN set'}
-                          </div>
-                        </div>
-                      </button>
+                        </button>
 
-                      <button
-                        type="button"
-                        aria-label={`Delete profile ${p.fullName || 'Untitled Profile'}`}
-                        onClick={() => {
-                          setSwitcherOpen(false);
-                          onRequestDeleteProfile(p.id, p.fullName);
-                        }}
-                        className="shrink-0 rounded p-1 text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-red-500/15 hover:text-red-300 group-hover:opacity-100 focus:opacity-100"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+                        <button
+                          type="button"
+                          aria-label={`Delete profile ${p.fullName || p.tin || 'Taxpayer Profile'}`}
+                          onClick={() => {
+                            setSwitcherOpen(false);
+                            onRequestDeleteProfile(p.id, p.fullName);
+                          }}
+                          className="shrink-0 rounded p-1 text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-red-500/15 hover:text-red-300 group-hover:opacity-100 focus:opacity-100"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
 
               <div className="mt-1 border-t border-[var(--border-subtle)] pt-1">
                 {creating ? (

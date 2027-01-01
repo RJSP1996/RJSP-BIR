@@ -106,6 +106,18 @@ export function extractTinsFromText(content: string): string[] {
       }
     }
   }
+
+  // Also detect split eBIRForms profile XML fields: <div>tin1=913tin1=</div><div>tin2=586tin2=</div><div>tin3=598tin3=</div>
+  const t1 = /<div>(?:confirm)?tin1=(\d{3})(?:confirm)?tin1=<\/div>/i.exec(content)?.[1];
+  const t2 = /<div>(?:confirm)?tin2=(\d{3})(?:confirm)?tin2=<\/div>/i.exec(content)?.[1];
+  const t3 = /<div>(?:confirm)?tin3=(\d{3})(?:confirm)?tin3=<\/div>/i.exec(content)?.[1];
+  if (t1 && t2 && t3) {
+    const combined = `${t1}${t2}${t3}`;
+    if (combined !== '000000000') {
+      found.add(combined);
+    }
+  }
+
   return Array.from(found);
 }
 

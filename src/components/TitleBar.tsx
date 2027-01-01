@@ -10,9 +10,10 @@ import { getDesktopBridge } from '../lib/api';
 interface TitleBarProps {
   activeSectionTitle: string;
   onOpenMobileMenu: () => void;
+  minimizeToTray?: boolean;
 }
 
-export function TitleBar({ activeSectionTitle, onOpenMobileMenu }: TitleBarProps) {
+export function TitleBar({ activeSectionTitle, onOpenMobileMenu, minimizeToTray }: TitleBarProps) {
   const bridge = getDesktopBridge();
   const [isMaximized, setIsMaximized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -96,7 +97,8 @@ export function TitleBar({ activeSectionTitle, onOpenMobileMenu }: TitleBarProps
             <button
               type="button"
               onClick={() => bridge.closeWindow()}
-              aria-label="Close window"
+              title={minimizeToTray ? 'Minimize to System Tray' : 'Close window'}
+              aria-label={minimizeToTray ? 'Minimize to System Tray' : 'Close window'}
               className="flex h-full w-11 items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-red-600 hover:text-white"
             >
               <X className="h-3.5 w-3.5" />

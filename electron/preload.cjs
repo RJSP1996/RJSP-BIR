@@ -19,6 +19,16 @@ contextBridge.exposeInMainWorld('desktopAPI', {
   selectFolder: () => ipcRenderer.invoke('dialog:select-folder'),
   openPath: (targetPath) => ipcRenderer.invoke('shell:open-path', targetPath),
   showNotification: (payload) => ipcRenderer.invoke('notification:show', payload),
+  getDesktopPrefs: () => ipcRenderer.invoke('desktop:get-prefs'),
+  setDesktopPrefs: (patch) => ipcRenderer.invoke('desktop:set-prefs', patch),
+  hideToTray: () => ipcRenderer.invoke('desktop:hide-to-tray'),
+  quitApp: () => ipcRenderer.invoke('desktop:quit'),
+  onDesktopPrefsChange: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, value) => callback(value);
+    ipcRenderer.on('desktop:prefs-changed', handler);
+    return () => ipcRenderer.removeListener('desktop:prefs-changed', handler);
+  },
   onMaximizedChange: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const handler = (_event, value) => callback(Boolean(value));

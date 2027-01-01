@@ -452,16 +452,6 @@ export function CalendarView({ profile, filedReturns, onNavigate }: CalendarView
                 type="button"
                 onClick={() => {
                   setSelectedDeadline(null);
-                  onNavigate('savings');
-                }}
-                className="btn-tactile rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-white"
-              >
-                Open Tax Savings
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedDeadline(null);
                   onNavigate('returns');
                 }}
                 className="btn-tactile rounded-lg px-3.5 py-1.5 text-xs font-semibold"

@@ -1,6 +1,6 @@
 # RJSP BIR — Windows Desktop Build & Installation Guide
 
-**Project:** RJSP BIR (Bureau of Internal Revenue Profile & Savings Tracker)  
+**Project:** RJSP BIR (Bureau of Internal Revenue Profile & Compliance Tracker)  
 **Author:** RJSP (Rodney Jan S. Parian)
 
 ## Shared Architecture
@@ -13,7 +13,7 @@ RJSP BIR uses **one shared React + Tailwind CSS UI** (`src/`) for both the Web U
   - Multi-monitor safe window size and position persistence with automatic monitor scaling
   - Native Windows folder picker for selecting `C:\eBIRForms\IAF_RDO_Copy`
   - Context-isolated IPC (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`)
-  - Stores all program data (SQLite database, attachments, logs, window state, and browser storage) inside `<install-dir>\data\` (with automatic one-time migration from legacy `%APPDATA%\RJSP BIR\` and safe fallback if the install folder is read-only)
+  - Stores all program data (SQLite database, attachments, logs, window state, desktop settings, and browser storage) safely inside `%APPDATA%\RJSP BIR\data\` outside the installation folder so installing updates never erases edited profiles (with automatic migration from legacy `<install-dir>\data\` and `%APPDATA%\RJSP BIR\database\`)
 
 ## Icon Assets Included
 
@@ -49,6 +49,6 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build-win.ps1
 The NSIS installer creates:
 - Start Menu shortcut (`RJSP BIR`)
 - Optional Desktop shortcut
-- Clean Windows uninstall entry (back up `<install-dir>\data\` before uninstalling to keep your tax records safe)
+- Clean Windows uninstall entry that preserves your saved profiles and records in `%APPDATA%\RJSP BIR\data\` during updates and uninstalls
 - Embedded multi-resolution icon across the executable, installer, taskbar, title bar, and shortcuts
 - Zero dependency on Google AI Studio, Chrome, or Edge after installation

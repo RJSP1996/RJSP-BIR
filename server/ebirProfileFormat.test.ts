@@ -193,3 +193,121 @@ test('scanAndAdaptEbirProfiles reads and writes separate last/first/middle name 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('scanAndAdaptEbirProfiles detects official eBIRForms profile XML (<div>key=valkey=</div>) in profile folder and writes updates cleanly', () => {
+  const tmp = makeTempDir();
+  try {
+    const profileDir = path.join(tmp, 'profile');
+    const rdoCopyDir = path.join(tmp, 'IAF_RDO_Copy');
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.mkdirSync(rdoCopyDir, { recursive: true });
+
+    const sampleXml =
+      "<?xml version='1.0'?>        <div>fn=PARIAN%2C%20RODOLFO%20PISTOfn=</div>        <div>tin1=913tin1=</div>        <div>tin2=586tin2=</div>        <div>tin3=598tin3=</div>        <div>tin4=00000tin4=</div>        <div>rdo=009rdo=</div>        <div>lob=*lob=</div>        <div>regAddr=%23086%20JES%20WINES%2C%20KM.5%2C%20LA%20TRINIDAD%2C%20BENGUETregAddr=</div>        <div>zip=2601zip=</div>        <div>telNo=09850733181telNo=</div>        <div>email=rjsp.backup@gmail.comemail=</div>        <div>confirmtin1=913confirmtin1=</div>        <div>confirmtin2=586confirmtin2=</div>        <div>confirmtin3=598confirmtin3=</div>        <div>confirmtin4=00000confirmtin4=</div>        <div>confirmemail=rjsp.backup@gmail.comconfirmemail=</div>        <div>formType=1701Qv2018formType=</div>                All Rights Reserved BIR 2014.";
+
+    const profileFile = path.join(profileDir, '91358659800000.xml');
+    fs.writeFileSync(profileFile, sampleXml, 'utf8');
+
+    // Also works even if user pointed directory to IAF_RDO_Copy instead of root
+    const scanned = scanAndAdaptEbirProfiles([rdoCopyDir]);
+    assert.equal(scanned.format.detected, true);
+    assert.equal(scanned.format.format, 'ebir_div_xml');
+    assert.equal(scanned.profiles.length, 1);
+
+    const rec = scanned.profiles[0];
+    assert.equal(rec.fullName, 'PARIAN, RODOLFO PISTO');
+    assert.equal(rec.tin, '913-586-598');
+    assert.equal(rec.branchCode, '00000');
+    assert.equal(rec.rdoCode, '009');
+    assert.equal(rec.lineOfBusiness, '');
+    assert.equal(rec.streetAddress, '#086 JES WINES, KM.5, LA TRINIDAD, BENGUET');
+    assert.equal(rec.zipCode, '2601');
+    assert.equal(rec.contactNumber, '09850733181');
+    assert.equal(rec.email, 'rjsp.backup@gmail.com');
+
+    const writeRes = writeProfileInAdaptedFormat(
+      sampleTaxpayer({
+        fullName: 'PARIAN, RODOLFO PISTO',
+        tin: '913-586-598',
+        branchCode: '00000',
+        rdoCode: '009',
+        streetAddress: '#086 JES WINES',
+        barangay: 'KM.5',
+        cityMunicipality: 'LA TRINIDAD',
+        province: 'BENGUET',
+        zipCode: '2601',
+        contactNumber: '09850733181',
+        email: 'rjsp.backup@gmail.com',
+      }),
+      scanned.format
+    );
+    assert.equal(writeRes.ok, true);
+    if (writeRes.ok) {
+      assert.equal(writeRes.action, 'updated');
+      assert.equal(writeRes.path, profileFile);
+    }
+
+    const updatedRaw = fs.readFileSync(profileFile, 'utf8');
+    assert.equal(updatedRaw.includes('<div>tin1=913tin1=</div>'), true);
+    assert.equal(updatedRaw.includes('<div>formType=1701Qv2018formType=</div>'), true);
+    assert.equal(updatedRaw.includes('All Rights Reserved BIR 2014.'), true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('SQLite DB keeps zero Untitled Profile rows on init and delete, and updateProfile handles undefined patch fields safely', async () => {
+  const tmp = makeTempDir();
+  const prevDir = process.env.RJSP_BIR_DATA_DIR;
+  process.env.RJSP_BIR_DATA_DIR = tmp;
+  let dbMod: Awaited<typeof import('./db.ts')> | null = null;
+  try {
+    dbMod = await import('./db.ts');
+    assert.equal(dbMod.listProfiles().length, 0);
+    assert.equal(dbMod.getActiveProfileId(), 0);
+    assert.equal(dbMod.getProfile().id, 0);
+
+    // Updating only ebirDirectory before creating a profile persists directory without creating an untitled row
+    const dirOnly = dbMod.updateProfile({ ebirDirectory: tmp, tradeName: undefined });
+    assert.equal(dirOnly.id, 0);
+    assert.equal(dirOnly.ebirDirectory, tmp);
+    assert.equal(dbMod.listProfiles().length, 0);
+
+    // Creating and updating a real profile with undefined optional fields never throws TypeError on .trim()
+    const created = dbMod.createProfile({
+      fullName: 'PARIAN, RODOLFO PISTO',
+      tin: '913-586-598',
+      tradeName: 'JES WINES',
+    });
+    assert.equal(dbMod.listProfiles().length, 1);
+
+    const updated = dbMod.updateProfile(
+      {
+        tradeName: undefined,
+        lineOfBusiness: undefined,
+        ebirDirectory: tmp,
+      },
+      created.id
+    );
+    assert.equal(updated.tradeName, 'JES WINES');
+    assert.equal(updated.ebirDirectory, tmp);
+
+    // Deleting the last profile removes it completely without recreating a blank Untitled Profile row
+    const del = dbMod.deleteProfile(created.id);
+    assert.ok(del);
+    assert.equal(del.isResetToBlank, false);
+    assert.equal(dbMod.listProfiles().length, 0);
+    assert.equal(dbMod.getActiveProfileId(), 0);
+  } finally {
+    dbMod?.closeDb();
+    if (prevDir === undefined) delete process.env.RJSP_BIR_DATA_DIR;
+    else process.env.RJSP_BIR_DATA_DIR = prevDir;
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    } catch {
+      // Ignore transient Windows file lock on temp dir cleanup
+    }
+  }
+});
+
+

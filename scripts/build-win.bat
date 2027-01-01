@@ -119,6 +119,10 @@ if not exist "electron\preload.cjs" (
     echo [ERROR] Missing electron\preload.cjs.
     goto :fail
 )
+if not exist "electron\installer.nsh" (
+    echo [ERROR] Missing electron\installer.nsh.
+    goto :fail
+)
 if not exist "build\icon.ico" (
     if exist "public\favicon.ico" (
         echo       Restoring build\icon.ico from public\favicon.ico...

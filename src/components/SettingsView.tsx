@@ -4,9 +4,9 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { Bell, Check, Download, FileJson, Package, Upload } from 'lucide-react';
+import { Bell, Check, Download, FileJson, MonitorCog, Package, Power, Upload } from 'lucide-react';
 import type { AccentTheme, AppSettings } from '../../shared/types';
-import { api } from '../lib/api';
+import { api, getDesktopBridge } from '../lib/api';
 
 interface SettingsViewProps {
   settings: AppSettings;
@@ -43,6 +43,7 @@ export function SettingsView({
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const desktopBridge = getDesktopBridge();
 
   useEffect(() => {
     if (!isWebPreview) return;
@@ -189,6 +190,82 @@ export function SettingsView({
             <Bell className="h-3.5 w-3.5 text-[var(--accent)]" />
             Test Notification
           </button>
+        </div>
+      </section>
+
+      {/* Windows Startup & System Tray */}
+      <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <MonitorCog className="mt-0.5 h-4.5 w-4.5 shrink-0 text-[var(--accent)]" />
+            <div>
+              <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                Desktop Startup &amp; System Tray
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                Keep RJSP BIR running quietly in the background for automatic eBIRForms folder syncing and deadline alerts.
+                {isWebPreview ? ' Applies automatically in the installed Windows desktop app.' : ''}
+              </p>
+            </div>
+          </div>
+
+          {!isWebPreview && desktopBridge && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => desktopBridge.hideToTray?.()}
+                className="btn-tactile flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--bg-surface-hover)] whitespace-nowrap"
+              >
+                Minimize to Tray
+              </button>
+              <button
+                type="button"
+                onClick={() => desktopBridge.quitApp?.()}
+                className="btn-tactile flex items-center gap-1.5 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-xs font-medium text-red-300 hover:bg-red-500/20 whitespace-nowrap"
+              >
+                <Power className="h-3.5 w-3.5" />
+                Quit App
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+          <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3.5">
+            <input
+              type="checkbox"
+              data-testid="settings-autostart-toggle"
+              checked={settings.launchOnStartup}
+              onChange={(e) => onUpdateSettings({ launchOnStartup: e.target.checked })}
+              className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
+            />
+            <span className="text-xs">
+              <span className="block font-medium text-[var(--text-primary)]">
+                Auto-start on Windows login
+              </span>
+              <span className="mt-0.5 block text-[var(--text-muted)]">
+                Automatically launches RJSP BIR minimized in the system tray when you sign in to Windows.
+              </span>
+            </span>
+          </label>
+
+          <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3.5">
+            <input
+              type="checkbox"
+              data-testid="settings-minimize-tray-toggle"
+              checked={settings.minimizeToTray}
+              onChange={(e) => onUpdateSettings({ minimizeToTray: e.target.checked })}
+              className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
+            />
+            <span className="text-xs">
+              <span className="block font-medium text-[var(--text-primary)]">
+                Minimize to System Tray on close
+              </span>
+              <span className="mt-0.5 block text-[var(--text-muted)]">
+                Clicking the close (×) button hides RJSP BIR to the system tray instead of exiting completely. Right-click the tray icon to quit.
+              </span>
+            </span>
+          </label>
         </div>
       </section>
 

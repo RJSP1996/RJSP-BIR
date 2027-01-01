@@ -718,27 +718,29 @@ export function ProfileView({
       </section>
 
       {/* Delete Profile & Related eBIRForms Files */}
-      <section className="rounded-lg border border-red-500/30 bg-[var(--bg-surface)] p-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="font-display text-base font-semibold text-red-300">
-              Delete Taxpayer Profile
-            </h2>
-            <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-              Permanently remove this profile, its recorded returns, attachments, savings entries, and matching eBIRForms profile entries or XML files on disk. You will review the exact files before deletion.
-            </p>
+      {profile.id > 0 && (
+        <section className="rounded-lg border border-red-500/30 bg-[var(--bg-surface)] p-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-display text-base font-semibold text-red-300">
+                Delete Taxpayer Profile
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                Permanently remove this profile, its recorded returns, attachments, scan logs, and matching eBIRForms profile entries or XML files on disk. You will review the exact files before deletion.
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="profile-delete-btn"
+              onClick={() => onRequestDeleteProfile(profile.id, profile.fullName)}
+              className="btn-tactile flex items-center justify-center gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/20 whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete Profile
+            </button>
           </div>
-          <button
-            type="button"
-            data-testid="profile-delete-btn"
-            onClick={() => onRequestDeleteProfile(profile.id, profile.fullName)}
-            className="btn-tactile flex items-center justify-center gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/20 whitespace-nowrap shrink-0"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Delete Profile
-          </button>
-        </div>
-      </section>
+        </section>
+      )}
     </form>
   );
 }

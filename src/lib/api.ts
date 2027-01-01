@@ -15,12 +15,16 @@ import type {
   ProfileDeleteResult,
   ProfileSummary,
   ReturnAttachment,
-  SavingsEntry,
-  SavingsTarget,
   ScanLogEntry,
   SyncResponse,
   TaxpayerProfile,
 } from '../../shared/types';
+
+export interface DesktopPrefs {
+  launchOnStartup: boolean;
+  minimizeToTray: boolean;
+  loginItemSupported?: boolean;
+}
 
 export interface DesktopBridge {
   isDesktop: boolean;
@@ -32,6 +36,11 @@ export interface DesktopBridge {
   selectFolder: () => Promise<string | null>;
   openPath: (targetPath: string) => Promise<boolean>;
   showNotification?: (payload: { title: string; body: string }) => Promise<boolean>;
+  getDesktopPrefs?: () => Promise<DesktopPrefs>;
+  setDesktopPrefs?: (patch: Partial<DesktopPrefs>) => Promise<DesktopPrefs>;
+  hideToTray?: () => Promise<boolean>;
+  quitApp?: () => Promise<void>;
+  onDesktopPrefsChange?: (cb: (prefs: DesktopPrefs) => void) => () => void;
   onMaximizedChange?: (cb: (maximized: boolean) => void) => () => void;
 }
 
@@ -165,7 +174,15 @@ export const api = {
     }),
 
   syncNow: (directory?: string) =>
-    requestJson<SyncResponse & { profile: TaxpayerProfile; scanLogs: ScanLogEntry[] }>('/api/sync', {
+    requestJson<
+      SyncResponse & {
+        profile: TaxpayerProfile;
+        profiles?: ProfileSummary[];
+        profileOverviews?: ProfileComplianceOverview[];
+        activeProfileId?: number;
+        scanLogs: ScanLogEntry[];
+      }
+    >('/api/sync', {
       method: 'POST',
       body: JSON.stringify({ directory }),
     }),
@@ -260,46 +277,6 @@ export const api = {
     );
   },
 
-  addSavingsEntry: (payload: Omit<SavingsEntry, 'id' | 'createdAt'>) =>
-    requestJson<{ entry: SavingsEntry; savingsEntries: SavingsEntry[] }>('/api/savings/entries', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
-  updateSavingsEntry: (id: string, patch: Partial<Omit<SavingsEntry, 'id' | 'createdAt'>>) =>
-    requestJson<{ entry: SavingsEntry; savingsEntries: SavingsEntry[] }>(
-      `/api/savings/entries/${encodeURIComponent(id)}`,
-      {
-        method: 'PUT',
-        body: JSON.stringify(patch),
-      }
-    ),
-
-  deleteSavingsEntry: (id: string) =>
-    requestJson<{ savingsEntries: SavingsEntry[] }>(
-      `/api/savings/entries/${encodeURIComponent(id)}`,
-      { method: 'DELETE' }
-    ),
-
-  saveSavingsTarget: (payload: {
-    id?: string;
-    formCode: string;
-    taxablePeriod: string;
-    dueDate: string;
-    targetAmount: number;
-    notes?: string;
-  }) =>
-    requestJson<{ target: SavingsTarget; savingsTargets: SavingsTarget[] }>('/api/savings/targets', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
-  deleteSavingsTarget: (id: string) =>
-    requestJson<{ savingsTargets: SavingsTarget[] }>(
-      `/api/savings/targets/${encodeURIComponent(id)}`,
-      { method: 'DELETE' }
-    ),
-
   updateSettings: (patch: Partial<AppSettings>) =>
     requestJson<{ settings: AppSettings }>('/api/settings', {
       method: 'PUT',
@@ -308,13 +285,11 @@ export const api = {
 
   clearAllData: () => requestJson<BootstrapPayload>('/api/data/clear', { method: 'POST' }),
 
-  downloadCsv: (scope: 'returns' | 'savings' | 'obligations', year: number | 'all' = 'all') => {
+  downloadCsv: (scope: 'returns' | 'obligations', year: number | 'all' = 'all') => {
     const filename =
-      scope === 'savings'
-        ? 'rjsp-bir-tax-savings.csv'
-        : scope === 'obligations'
-          ? 'rjsp-bir-filing-schedule.csv'
-          : 'rjsp-bir-filed-returns.csv';
+      scope === 'obligations'
+        ? 'rjsp-bir-filing-schedule.csv'
+        : 'rjsp-bir-filed-returns.csv';
     const url = `/api/export/csv?scope=${encodeURIComponent(scope)}&year=${encodeURIComponent(String(year))}`;
     fetch(url, { credentials: 'include', cache: 'no-store' })
       .then((res) => {
@@ -354,8 +329,6 @@ export const api = {
       summary: {
         profilesRestored: number;
         returnsRestored: number;
-        savingsRestored: number;
-        targetsRestored: number;
       };
       bootstrap: BootstrapPayload;
     }>('/api/import/json', {

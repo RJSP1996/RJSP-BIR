@@ -80,12 +80,10 @@ export function DeleteProfileDialog({
     }
   };
 
-  const displayName = preview?.fullName || profileName || 'Untitled Profile';
+  const displayName = preview?.fullName || profileName || (preview?.tin ? `TIN ${formatTin(preview.tin, preview.branchCode)}` : 'Taxpayer Profile');
   const totalDbRecords = preview
     ? preview.dbCounts.filedReturns +
       preview.dbCounts.attachments +
-      preview.dbCounts.savingsEntries +
-      preview.dbCounts.savingsTargets +
       preview.dbCounts.scanLogs
     : 0;
 
@@ -157,7 +155,7 @@ export function DeleteProfileDialog({
                 </div>
                 {preview.isLastProfile && (
                   <p className="mt-2 rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
-                    This is the only recorded profile. Deleting it permanently removes all records and selected files, then initializes a fresh blank profile slot.
+                    This is the only recorded profile. Deleting it permanently removes all records and selected files, leaving no active profile until you create or import one.
                   </p>
                 )}
               </div>
@@ -181,9 +179,9 @@ export function DeleteProfileDialog({
                     </div>
                   </div>
                   <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2">
-                    <div className="text-[10.5px] text-[var(--text-muted)]">Savings / Targets</div>
+                    <div className="text-[10.5px] text-[var(--text-muted)]">Scan Logs</div>
                     <div className="font-mono-num text-sm font-semibold text-[var(--text-primary)]">
-                      {preview.dbCounts.savingsEntries + preview.dbCounts.savingsTargets}
+                      {preview.dbCounts.scanLogs}
                     </div>
                   </div>
                 </div>

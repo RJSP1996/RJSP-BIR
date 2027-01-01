@@ -272,14 +272,12 @@ export function OverviewView({
         </div>
 
         <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="text-xs text-[var(--text-muted)]">Tax Savings Balance</div>
+          <div className="text-xs text-[var(--text-muted)]">Total Tax Due</div>
           <div className="font-mono-num mt-1.5 text-2xl font-semibold text-[var(--text-primary)]">
-            {formatPhp(stats.currentSavingsBalance, currencySymbol)}
+            {formatPhp(stats.totalTaxDue, currencySymbol)}
           </div>
-          <div className="mt-1.5 text-[11px] text-[var(--text-muted)]">
-            {stats.totalTargetAmount > 0
-              ? `${stats.savingsCoveragePct}% of ${formatPhp(stats.totalTargetAmount, currencySymbol)} target`
-              : 'Set a filing savings target'}
+          <div className="mt-1.5 font-mono-num text-[11px] text-[var(--text-muted)]">
+            Credits {formatPhp(stats.totalTaxCredits, currencySymbol)}
           </div>
         </div>
 

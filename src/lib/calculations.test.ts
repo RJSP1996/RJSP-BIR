@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeBreakdownByForm, computeTargetProgress, computeTaxSummary } from './calculations';
-import type { FiledReturn, SavingsEntry, SavingsTarget } from '../../shared/types';
+import { computeBreakdownByForm, computeTaxSummary } from './calculations';
+import type { FiledReturn } from '../../shared/types';
 
 const sampleReturns: FiledReturn[] = [
   {
@@ -60,57 +60,13 @@ const sampleReturns: FiledReturn[] = [
   },
 ];
 
-const sampleEntries: SavingsEntry[] = [
-  {
-    id: 's1',
-    entryType: 'deposit',
-    formCode: '1701A',
-    taxablePeriod: 'FY 2026',
-    amount: 20000,
-    entryDate: '2026-06-01',
-    reference: 'REF-1',
-    notes: '',
-    createdAt: '2026-06-01T00:00:00Z',
-  },
-  {
-    id: 's2',
-    entryType: 'tax_payment',
-    formCode: '1701Q',
-    taxablePeriod: 'Q1 2026',
-    amount: 5000,
-    entryDate: '2026-06-05',
-    reference: 'REF-2',
-    notes: '',
-    createdAt: '2026-06-05T00:00:00Z',
-  },
-];
-
-const sampleTargets: SavingsTarget[] = [
-  {
-    id: 't1',
-    formCode: '1701A',
-    taxablePeriod: 'FY 2026',
-    dueDate: '2027-04-15',
-    targetAmount: 40000,
-    notes: '',
-    updatedAt: '2026-06-01T00:00:00Z',
-  },
-];
-
-test('computeTaxSummary aggregates returns and savings balance accurately', () => {
-  const stats = computeTaxSummary(sampleReturns, sampleEntries, sampleTargets);
+test('computeTaxSummary aggregates filed returns accurately', () => {
+  const stats = computeTaxSummary(sampleReturns);
   assert.equal(stats.totalFiledCount, 2);
+  assert.equal(stats.totalGrossSales, 800000);
   assert.equal(stats.totalTaxDue, 24000);
+  assert.equal(stats.totalTaxCredits, 2000);
   assert.equal(stats.totalAmountPaid, 22000);
-  assert.equal(stats.currentSavingsBalance, 15000);
-  assert.equal(stats.savingsCoveragePct, 38);
-});
-
-test('computeTargetProgress computes saved, remaining, and percentage', () => {
-  const prog = computeTargetProgress(sampleTargets[0], sampleEntries);
-  assert.equal(prog.saved, 20000);
-  assert.equal(prog.remaining, 20000);
-  assert.equal(prog.pct, 50);
 });
 
 test('computeBreakdownByForm groups returns by form code', () => {

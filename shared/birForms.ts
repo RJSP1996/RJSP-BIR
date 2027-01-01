@@ -139,6 +139,94 @@ export const BIR_FORMS_CATALOG: BirFormDefinition[] = [
     applicableTo: ['non-individual'],
   },
   {
+    code: '1600-PT',
+    title: 'Monthly Remittance Return of Other Percentage Taxes Withheld',
+    shortTitle: 'Monthly Percentage Tax WHT',
+    category: 'Withholding Tax',
+    frequency: 'Monthly',
+    dueRule: '10th day of the following month',
+    description:
+      'Monthly withholding tax return (including v2018 revision) for percentage taxes withheld on government money payments.',
+    applicableTo: ['individual', 'non-individual', 'withholding'],
+  },
+  {
+    code: '1600-VT',
+    title: 'Monthly Remittance Return of Value-Added Tax Withheld',
+    shortTitle: 'Monthly VAT Withheld',
+    category: 'Withholding Tax',
+    frequency: 'Monthly',
+    dueRule: '10th day of the following month',
+    description:
+      'Monthly withholding tax return (including v2018 revision) for VAT withheld on government payments and non-resident payees.',
+    applicableTo: ['individual', 'non-individual', 'withholding'],
+  },
+  {
+    code: '0619-F',
+    title: 'Monthly Remittance Form of Final Income Taxes Withheld',
+    shortTitle: 'Monthly Final WHT',
+    category: 'Withholding Tax',
+    frequency: 'Monthly',
+    dueRule: '10th day of the following month (Months 1 & 2 of each quarter)',
+    description:
+      'Remittance of final income taxes withheld for the first two months of each quarter.',
+    applicableTo: ['individual', 'non-individual', 'withholding'],
+  },
+  {
+    code: '1601-FQ',
+    title: 'Quarterly Remittance Return of Final Income Taxes Withheld',
+    shortTitle: 'Quarterly Final WHT',
+    category: 'Withholding Tax',
+    frequency: 'Quarterly',
+    dueRule: 'Last day of the month following the close of each quarter',
+    description:
+      'Quarterly reconciliation and remittance of final income taxes withheld.',
+    applicableTo: ['individual', 'non-individual', 'withholding'],
+  },
+  {
+    code: '2550M',
+    title: 'Monthly Value-Added Tax Declaration',
+    shortTitle: 'Monthly VAT Return',
+    category: 'Business Tax',
+    frequency: 'Monthly',
+    dueRule: '20th day following the close of the month (legacy pre-2023 periods)',
+    description:
+      'Monthly VAT declaration used prior to quarterly-only VAT filing under the TRAIN Law.',
+    applicableTo: ['individual', 'non-individual', 'vat'],
+  },
+  {
+    code: '1700',
+    title: 'Annual Income Tax Return (Purely Compensation Income)',
+    shortTitle: 'Annual Compensation ITR',
+    category: 'Income Tax',
+    frequency: 'Annual',
+    dueRule: 'April 15 following the taxable year',
+    description:
+      'Annual income tax return for individuals earning purely compensation income from two or more employers.',
+    applicableTo: ['individual'],
+  },
+  {
+    code: '1702-EX',
+    title: 'Annual Income Tax Return for Exempt Corporations',
+    shortTitle: 'Corporate Annual ITR (Exempt)',
+    category: 'Income Tax',
+    frequency: 'Annual',
+    dueRule: '15th day of the 4th month following close of taxable year (Apr 15)',
+    description:
+      'Annual income tax return for corporations and partnerships exempt under the Tax Code or special laws.',
+    applicableTo: ['non-individual'],
+  },
+  {
+    code: '1702-MX',
+    title: 'Annual Income Tax Return for Corporations with Mixed Income',
+    shortTitle: 'Corporate Annual ITR (Mixed)',
+    category: 'Income Tax',
+    frequency: 'Annual',
+    dueRule: '15th day of the 4th month following close of taxable year (Apr 15)',
+    description:
+      'Annual income tax return for corporations subject to multiple income tax rates or special/regular regimes.',
+    applicableTo: ['non-individual'],
+  },
+  {
     code: '0605',
     title: 'Payment Form (Other Payments / Voluntary / Deficiency)',
     shortTitle: 'Payment Form',
@@ -155,26 +243,44 @@ export const FORM_BY_CODE: Record<string, BirFormDefinition> = Object.fromEntrie
   BIR_FORMS_CATALOG.map((f) => [f.code.toUpperCase(), f])
 );
 
+/**
+ * Extracts a BIR form revision suffix such as "v2018" from codes like "1600PTv2018"
+ * or "1701Qv2018". Note: this is the BIR form revision/version, NOT the return period year.
+ */
+export function extractFormRevision(code: string): string {
+  const match = /(v20\d{2})$/i.exec(String(code ?? '').trim());
+  return match ? `v${match[1].slice(1)}` : '';
+}
+
 export function normalizeFormCode(code: string): string {
   const cleaned = code
     .toUpperCase()
     .replace(/^BIR\s*(FORM)?\s*/i, '')
+    .replace(/V20\d{2}$/i, '')
     .replace(/[^A-Z0-9-]/g, '')
     .trim();
 
   // Common eBIRForms aliases
   const compact = cleaned.replace(/-/g, '');
   if (compact === '0619E' || compact === '619E') return '0619-E';
+  if (compact === '0619F' || compact === '619F') return '0619-F';
+  if (compact === '1600PT') return '1600-PT';
+  if (compact === '1600VT') return '1600-VT';
   if (compact === '1601EQ') return '1601-EQ';
+  if (compact === '1601FQ') return '1601-FQ';
   if (compact === '1601C') return '1601-C';
   if (compact === '1604E') return '1604-E';
   if (compact === '1604C') return '1604-C';
   if (compact === '1702RT') return '1702-RT';
+  if (compact === '1702EX') return '1702-EX';
+  if (compact === '1702MX') return '1702-MX';
   if (compact === '1701Q') return '1701Q';
   if (compact === '1701A') return '1701A';
   if (compact === '1701') return '1701';
+  if (compact === '1700') return '1700';
   if (compact === '2551Q') return '2551Q';
   if (compact === '2550Q') return '2550Q';
+  if (compact === '2550M') return '2550M';
   if (compact === '1702Q') return '1702Q';
   if (compact === '0605' || compact === '605') return '0605';
   return cleaned;
@@ -303,7 +409,10 @@ export function getDueCandidatesForYear(formCode: string, year: number): DueCand
       ];
     case '1701A':
     case '1701':
+    case '1700':
     case '1702-RT':
+    case '1702-EX':
+    case '1702-MX':
       return [{ periodLabel: `FY ${y - 1}`, dueDate: toIsoDate(y, 4, 15) }];
     case '2551Q':
     case '2550Q':
@@ -314,13 +423,15 @@ export function getDueCandidatesForYear(formCode: string, year: number): DueCand
         { periodLabel: `Q3 ${y}`, dueDate: toIsoDate(y, 10, 25) },
       ];
     case '1601-EQ':
+    case '1601-FQ':
       return [
         { periodLabel: `Q4 ${y - 1}`, dueDate: toIsoDate(y, 1, lastDayOfMonth(y, 1)) },
         { periodLabel: `Q1 ${y}`, dueDate: toIsoDate(y, 4, lastDayOfMonth(y, 4)) },
         { periodLabel: `Q2 ${y}`, dueDate: toIsoDate(y, 7, lastDayOfMonth(y, 7)) },
         { periodLabel: `Q3 ${y}`, dueDate: toIsoDate(y, 10, lastDayOfMonth(y, 10)) },
       ];
-    case '0619-E': {
+    case '0619-E':
+    case '0619-F': {
       const months = [
         { dueMonth: 2, label: `Jan ${y}` },
         { dueMonth: 3, label: `Feb ${y}` },
@@ -332,6 +443,23 @@ export function getDueCandidatesForYear(formCode: string, year: number): DueCand
         { dueMonth: 12, label: `Nov ${y}` },
       ];
       return months.map((m) => ({ periodLabel: m.label, dueDate: toIsoDate(y, m.dueMonth, 10) }));
+    }
+    case '1600-PT':
+    case '1600-VT': {
+      const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const list: DueCandidate[] = [{ periodLabel: `Dec ${y - 1}`, dueDate: toIsoDate(y, 1, 10) }];
+      for (let m = 1; m <= 11; m++) {
+        list.push({ periodLabel: `${names[m - 1]} ${y}`, dueDate: toIsoDate(y, m + 1, 10) });
+      }
+      return list;
+    }
+    case '2550M': {
+      const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const list: DueCandidate[] = [{ periodLabel: `Dec ${y - 1}`, dueDate: toIsoDate(y, 1, 20) }];
+      for (let m = 1; m <= 11; m++) {
+        list.push({ periodLabel: `${names[m - 1]} ${y}`, dueDate: toIsoDate(y, m + 1, 20) });
+      }
+      return list;
     }
     case '1601-C': {
       const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

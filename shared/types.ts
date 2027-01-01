@@ -146,8 +146,6 @@ export interface ProfileDeletePreview {
   dbCounts: {
     filedReturns: number;
     attachments: number;
-    savingsEntries: number;
-    savingsTargets: number;
     scanLogs: number;
   };
   attachmentFiles: {
@@ -167,8 +165,6 @@ export interface ProfileDeleteResult {
   dbDeleted: {
     filedReturns: number;
     attachments: number;
-    savingsEntries: number;
-    savingsTargets: number;
     scanLogs: number;
   };
   attachmentsDeleted: number;
@@ -205,7 +201,7 @@ export interface DetectedEbirProfileFormat {
   scannedDirectory: string;
   sourcePath: string | null;
   sourceFilename: string | null;
-  format: 'xml_shared' | 'xml_single' | 'json' | 'key_value' | 'delimited' | null;
+  format: 'ebir_div_xml' | 'xml_shared' | 'xml_single' | 'json' | 'key_value' | 'delimited' | null;
   xmlDeclaration: string | null;
   containerTag: string | null;
   entryTag: string | null;
@@ -296,28 +292,6 @@ export interface ParsedReturnResult {
   rawTin?: string;
 }
 
-export interface SavingsEntry {
-  id: string;
-  entryType: 'deposit' | 'withdrawal' | 'tax_payment';
-  formCode: string;
-  taxablePeriod: string;
-  amount: number;
-  entryDate: string; // YYYY-MM-DD
-  reference: string;
-  notes: string;
-  createdAt: string;
-}
-
-export interface SavingsTarget {
-  id: string;
-  formCode: string;
-  taxablePeriod: string;
-  dueDate: string; // YYYY-MM-DD
-  targetAmount: number;
-  notes: string;
-  updatedAt: string;
-}
-
 export interface ScanLogEntry {
   id: number;
   scannedAt: string;
@@ -349,6 +323,8 @@ export interface AppSettings {
   fiscalYearFilter: number | 'all';
   currencySymbol: string;
   deadlineNotificationsEnabled: boolean;
+  launchOnStartup: boolean;
+  minimizeToTray: boolean;
 }
 
 export interface BootstrapPayload {
@@ -357,8 +333,6 @@ export interface BootstrapPayload {
   profileOverviews: ProfileComplianceOverview[];
   activeProfileId: number;
   filedReturns: FiledReturn[];
-  savingsEntries: SavingsEntry[];
-  savingsTargets: SavingsTarget[];
   scanLogs: ScanLogEntry[];
   detectedDirectories: DetectedDirectory[];
   settings: AppSettings;

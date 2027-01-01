@@ -127,6 +127,86 @@ var BIR_FORMS_CATALOG = [
     applicableTo: ["non-individual"]
   },
   {
+    code: "1600-PT",
+    title: "Monthly Remittance Return of Other Percentage Taxes Withheld",
+    shortTitle: "Monthly Percentage Tax WHT",
+    category: "Withholding Tax",
+    frequency: "Monthly",
+    dueRule: "10th day of the following month",
+    description: "Monthly withholding tax return (including v2018 revision) for percentage taxes withheld on government money payments.",
+    applicableTo: ["individual", "non-individual", "withholding"]
+  },
+  {
+    code: "1600-VT",
+    title: "Monthly Remittance Return of Value-Added Tax Withheld",
+    shortTitle: "Monthly VAT Withheld",
+    category: "Withholding Tax",
+    frequency: "Monthly",
+    dueRule: "10th day of the following month",
+    description: "Monthly withholding tax return (including v2018 revision) for VAT withheld on government payments and non-resident payees.",
+    applicableTo: ["individual", "non-individual", "withholding"]
+  },
+  {
+    code: "0619-F",
+    title: "Monthly Remittance Form of Final Income Taxes Withheld",
+    shortTitle: "Monthly Final WHT",
+    category: "Withholding Tax",
+    frequency: "Monthly",
+    dueRule: "10th day of the following month (Months 1 & 2 of each quarter)",
+    description: "Remittance of final income taxes withheld for the first two months of each quarter.",
+    applicableTo: ["individual", "non-individual", "withholding"]
+  },
+  {
+    code: "1601-FQ",
+    title: "Quarterly Remittance Return of Final Income Taxes Withheld",
+    shortTitle: "Quarterly Final WHT",
+    category: "Withholding Tax",
+    frequency: "Quarterly",
+    dueRule: "Last day of the month following the close of each quarter",
+    description: "Quarterly reconciliation and remittance of final income taxes withheld.",
+    applicableTo: ["individual", "non-individual", "withholding"]
+  },
+  {
+    code: "2550M",
+    title: "Monthly Value-Added Tax Declaration",
+    shortTitle: "Monthly VAT Return",
+    category: "Business Tax",
+    frequency: "Monthly",
+    dueRule: "20th day following the close of the month (legacy pre-2023 periods)",
+    description: "Monthly VAT declaration used prior to quarterly-only VAT filing under the TRAIN Law.",
+    applicableTo: ["individual", "non-individual", "vat"]
+  },
+  {
+    code: "1700",
+    title: "Annual Income Tax Return (Purely Compensation Income)",
+    shortTitle: "Annual Compensation ITR",
+    category: "Income Tax",
+    frequency: "Annual",
+    dueRule: "April 15 following the taxable year",
+    description: "Annual income tax return for individuals earning purely compensation income from two or more employers.",
+    applicableTo: ["individual"]
+  },
+  {
+    code: "1702-EX",
+    title: "Annual Income Tax Return for Exempt Corporations",
+    shortTitle: "Corporate Annual ITR (Exempt)",
+    category: "Income Tax",
+    frequency: "Annual",
+    dueRule: "15th day of the 4th month following close of taxable year (Apr 15)",
+    description: "Annual income tax return for corporations and partnerships exempt under the Tax Code or special laws.",
+    applicableTo: ["non-individual"]
+  },
+  {
+    code: "1702-MX",
+    title: "Annual Income Tax Return for Corporations with Mixed Income",
+    shortTitle: "Corporate Annual ITR (Mixed)",
+    category: "Income Tax",
+    frequency: "Annual",
+    dueRule: "15th day of the 4th month following close of taxable year (Apr 15)",
+    description: "Annual income tax return for corporations subject to multiple income tax rates or special/regular regimes.",
+    applicableTo: ["non-individual"]
+  },
+  {
     code: "0605",
     title: "Payment Form (Other Payments / Voluntary / Deficiency)",
     shortTitle: "Payment Form",
@@ -140,20 +220,32 @@ var BIR_FORMS_CATALOG = [
 var FORM_BY_CODE = Object.fromEntries(
   BIR_FORMS_CATALOG.map((f) => [f.code.toUpperCase(), f])
 );
+function extractFormRevision(code) {
+  const match = /(v20\d{2})$/i.exec(String(code ?? "").trim());
+  return match ? `v${match[1].slice(1)}` : "";
+}
 function normalizeFormCode(code) {
-  const cleaned = code.toUpperCase().replace(/^BIR\s*(FORM)?\s*/i, "").replace(/[^A-Z0-9-]/g, "").trim();
+  const cleaned = code.toUpperCase().replace(/^BIR\s*(FORM)?\s*/i, "").replace(/V20\d{2}$/i, "").replace(/[^A-Z0-9-]/g, "").trim();
   const compact = cleaned.replace(/-/g, "");
   if (compact === "0619E" || compact === "619E") return "0619-E";
+  if (compact === "0619F" || compact === "619F") return "0619-F";
+  if (compact === "1600PT") return "1600-PT";
+  if (compact === "1600VT") return "1600-VT";
   if (compact === "1601EQ") return "1601-EQ";
+  if (compact === "1601FQ") return "1601-FQ";
   if (compact === "1601C") return "1601-C";
   if (compact === "1604E") return "1604-E";
   if (compact === "1604C") return "1604-C";
   if (compact === "1702RT") return "1702-RT";
+  if (compact === "1702EX") return "1702-EX";
+  if (compact === "1702MX") return "1702-MX";
   if (compact === "1701Q") return "1701Q";
   if (compact === "1701A") return "1701A";
   if (compact === "1701") return "1701";
+  if (compact === "1700") return "1700";
   if (compact === "2551Q") return "2551Q";
   if (compact === "2550Q") return "2550Q";
+  if (compact === "2550M") return "2550M";
   if (compact === "1702Q") return "1702Q";
   if (compact === "0605" || compact === "605") return "0605";
   return cleaned;
@@ -240,7 +332,10 @@ function getDueCandidatesForYear(formCode, year) {
       ];
     case "1701A":
     case "1701":
+    case "1700":
     case "1702-RT":
+    case "1702-EX":
+    case "1702-MX":
       return [{ periodLabel: `FY ${y - 1}`, dueDate: toIsoDate(y, 4, 15) }];
     case "2551Q":
     case "2550Q":
@@ -251,13 +346,15 @@ function getDueCandidatesForYear(formCode, year) {
         { periodLabel: `Q3 ${y}`, dueDate: toIsoDate(y, 10, 25) }
       ];
     case "1601-EQ":
+    case "1601-FQ":
       return [
         { periodLabel: `Q4 ${y - 1}`, dueDate: toIsoDate(y, 1, lastDayOfMonth(y, 1)) },
         { periodLabel: `Q1 ${y}`, dueDate: toIsoDate(y, 4, lastDayOfMonth(y, 4)) },
         { periodLabel: `Q2 ${y}`, dueDate: toIsoDate(y, 7, lastDayOfMonth(y, 7)) },
         { periodLabel: `Q3 ${y}`, dueDate: toIsoDate(y, 10, lastDayOfMonth(y, 10)) }
       ];
-    case "0619-E": {
+    case "0619-E":
+    case "0619-F": {
       const months = [
         { dueMonth: 2, label: `Jan ${y}` },
         { dueMonth: 3, label: `Feb ${y}` },
@@ -269,6 +366,23 @@ function getDueCandidatesForYear(formCode, year) {
         { dueMonth: 12, label: `Nov ${y}` }
       ];
       return months.map((m) => ({ periodLabel: m.label, dueDate: toIsoDate(y, m.dueMonth, 10) }));
+    }
+    case "1600-PT":
+    case "1600-VT": {
+      const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const list = [{ periodLabel: `Dec ${y - 1}`, dueDate: toIsoDate(y, 1, 10) }];
+      for (let m = 1; m <= 11; m++) {
+        list.push({ periodLabel: `${names[m - 1]} ${y}`, dueDate: toIsoDate(y, m + 1, 10) });
+      }
+      return list;
+    }
+    case "2550M": {
+      const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const list = [{ periodLabel: `Dec ${y - 1}`, dueDate: toIsoDate(y, 1, 20) }];
+      for (let m = 1; m <= 11; m++) {
+        list.push({ periodLabel: `${names[m - 1]} ${y}`, dueDate: toIsoDate(y, m + 1, 20) });
+      }
+      return list;
     }
     case "1601-C": {
       const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -591,6 +705,32 @@ function extractXmlTags(xmlContent) {
     if (!tags.has(key) || value !== "" && tags.get(key) === "") {
       tags.set(key, value);
     }
+    if (key === "div") {
+      const eq = value.indexOf("=");
+      if (eq > 0) {
+        const divRawKey = value.slice(0, eq).trim();
+        let divRawVal = value.slice(eq + 1);
+        const trailing = `${divRawKey}=`;
+        if (divRawVal.endsWith(trailing)) {
+          divRawVal = divRawVal.slice(0, divRawVal.length - trailing.length);
+        }
+        try {
+          divRawVal = decodeURIComponent(divRawVal);
+        } catch {
+        }
+        if (divRawKey.includes(":") && !tags.has("__ebirformprefix")) {
+          const prefix = divRawKey.split(":")[0].replace(/^frm/i, "").trim();
+          if (/^\d{4}/.test(prefix)) {
+            tags.set("__ebirformprefix", prefix);
+          }
+        }
+        const strippedKey = (divRawKey.includes(":") ? divRawKey.split(":").pop() : divRawKey).toLowerCase();
+        const cleanedDivVal = divRawVal.trim();
+        if (strippedKey && (!tags.has(strippedKey) || cleanedDivVal !== "" && tags.get(strippedKey) === "")) {
+          tags.set(strippedKey, cleanedDivVal);
+        }
+      }
+    }
   }
   const attrTagPattern = /<([A-Za-z0-9_.:-]+)\s+([^>]*?)>/g;
   while ((match = attrTagPattern.exec(sanitized)) !== null) {
@@ -645,18 +785,46 @@ function parseIsoDate(raw) {
   }
   return "";
 }
+var MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function daysInMonth(year, month1Based) {
+  const last = new Date(Date.UTC(year, month1Based, 0)).getUTCDate();
+  return String(last).padStart(2, "0");
+}
+function isQuarterlyFormCode(formCode) {
+  return formCode.endsWith("Q") || formCode === "1601-EQ" || formCode === "1601-FQ";
+}
+function isAnnualFormCode(formCode) {
+  return formCode === "1701A" || formCode === "1701" || formCode === "1700" || formCode === "1702-RT" || formCode === "1702-EX" || formCode === "1702-MX" || formCode.startsWith("1604");
+}
+function extractPeriodSegmentFromFilename(filename) {
+  const base = filename.replace(/\.(xml|ebir)$/i, "").replace(/#[^#]*#?$/i, "").trim();
+  const parts = base.split("-").filter(Boolean);
+  let candidate = parts.length >= 2 ? parts[parts.length - 1] : base;
+  if (/^\d{4}(?:[A-Z-]{0,4})(?:v20\d{2})?$/i.test(candidate) && parts.length === 2) {
+    candidate = "";
+  }
+  let amendmentVersion = "";
+  const amendMatch = /(V\d+)$/i.exec(candidate);
+  if (amendMatch && !/^V20\d{2}$/i.test(amendMatch[1])) {
+    amendmentVersion = amendMatch[1].toUpperCase();
+    candidate = candidate.slice(0, candidate.length - amendMatch[1].length);
+  }
+  return { token: candidate, amendmentVersion };
+}
 function derivePeriodFromFilenameOrTags(filename, tags, formCode) {
+  const { token: filePeriodToken, amendmentVersion } = extractPeriodSegmentFromFilename(filename);
   const rawPeriod = pickTag(tags, [
     "returnPeriod",
     "txtReturnPeriod",
     "rtnPeriod",
     "taxablePeriod",
     "period",
-    "frmPeriod"
+    "frmPeriod",
+    "txtForPeriod"
   ]);
-  const rawYear = pickTag(tags, ["taxableYear", "txtYear", "year", "yr"]);
-  const rawQuarter = pickTag(tags, ["quarter", "txtQuarter", "qtr", "radQuarter"]);
-  const rawMonth = pickTag(tags, ["month", "txtMonth", "mo"]);
+  const rawYear = pickTag(tags, ["taxableYear", "txtYear", "txtYearEndedYear", "year", "yr"]);
+  const rawQuarter = pickTag(tags, ["quarter", "txtQuarter", "qtr", "radQuarter", "optQuarter", "optQtr"]);
+  const rawMonth = pickTag(tags, ["month", "txtMonth", "txtForMonth", "txtYearEndedMonth", "mo"]);
   const parsedEnd = parseIsoDate(rawPeriod);
   if (rawYear && rawQuarter && /^\d{4}$/.test(rawYear)) {
     const y = Number(rawYear);
@@ -666,7 +834,8 @@ function derivePeriodFromFilenameOrTags(filename, tags, formCode) {
       return {
         returnPeriod: `Q${qNum} ${y}`,
         periodEndDate: parsedEnd || `${y}-${endMonths[qNum]}`,
-        taxableYear: y
+        taxableYear: y,
+        amendmentVersion
       };
     }
   }
@@ -674,58 +843,157 @@ function derivePeriodFromFilenameOrTags(filename, tags, formCode) {
     const [yStr, mStr] = parsedEnd.split("-");
     const y = Number(yStr);
     const m = Number(mStr);
-    if (formCode.endsWith("Q")) {
+    if (isQuarterlyFormCode(formCode)) {
       const q = Math.ceil(m / 3);
-      return { returnPeriod: `Q${q} ${y}`, periodEndDate: parsedEnd, taxableYear: y };
+      return { returnPeriod: `Q${q} ${y}`, periodEndDate: parsedEnd, taxableYear: y, amendmentVersion };
     }
-    if (formCode === "1701A" || formCode === "1701" || formCode === "1702-RT" || formCode.startsWith("1604")) {
-      return { returnPeriod: `FY ${y}`, periodEndDate: parsedEnd, taxableYear: y };
+    if (isAnnualFormCode(formCode)) {
+      return { returnPeriod: `FY ${y}`, periodEndDate: parsedEnd, taxableYear: y, amendmentVersion };
     }
-    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    return { returnPeriod: `${monthNames[m - 1] || mStr} ${y}`, periodEndDate: parsedEnd, taxableYear: y };
+    return {
+      returnPeriod: `${MONTH_NAMES[m - 1] || mStr} ${y}`,
+      periodEndDate: parsedEnd,
+      taxableYear: y,
+      amendmentVersion
+    };
   }
-  if (rawPeriod) {
-    const yearMatch = /(20\d{2})/.exec(rawPeriod);
-    const y = yearMatch ? Number(yearMatch[1]) : (/* @__PURE__ */ new Date()).getFullYear();
-    return { returnPeriod: rawPeriod, periodEndDate: `${y}-12-31`, taxableYear: y };
-  }
-  const fileMatch = /(\d{2})(\d{2})(20\d{2})/.exec(filename);
-  if (fileMatch) {
-    const m = Number(fileMatch[1]);
-    const d = Number(fileMatch[2]);
-    const y = Number(fileMatch[3]);
-    const endDate = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-    if (formCode.endsWith("Q")) {
-      const q = Math.ceil(m / 3);
-      return { returnPeriod: `Q${q} ${y}`, periodEndDate: endDate, taxableYear: y };
+  const mmYyyyTag = /^(\d{1,2})[-/](20\d{2})$/.exec(rawPeriod);
+  if (mmYyyyTag) {
+    const m = Number(mmYyyyTag[1]);
+    const y = Number(mmYyyyTag[2]);
+    if (m >= 1 && m <= 12) {
+      const endDate = `${y}-${String(m).padStart(2, "0")}-${daysInMonth(y, m)}`;
+      if (isQuarterlyFormCode(formCode)) {
+        return { returnPeriod: `Q${Math.ceil(m / 3)} ${y}`, periodEndDate: endDate, taxableYear: y, amendmentVersion };
+      }
+      if (isAnnualFormCode(formCode)) {
+        return { returnPeriod: `FY ${y}`, periodEndDate: endDate, taxableYear: y, amendmentVersion };
+      }
+      return { returnPeriod: `${MONTH_NAMES[m - 1]} ${y}`, periodEndDate: endDate, taxableYear: y, amendmentVersion };
     }
-    if (formCode === "1701A" || formCode === "1701" || formCode === "1702-RT") {
-      return { returnPeriod: `FY ${y}`, periodEndDate: endDate, taxableYear: y };
-    }
-    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    return { returnPeriod: `${monthNames[m - 1] || fileMatch[1]} ${y}`, periodEndDate: endDate, taxableYear: y };
   }
   if (rawYear && rawMonth && /^\d{4}$/.test(rawYear)) {
     const y = Number(rawYear);
     const m = Number(rawMonth.replace(/\D/g, ""));
-    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     if (m >= 1 && m <= 12) {
+      const endDate = `${y}-${String(m).padStart(2, "0")}-${daysInMonth(y, m)}`;
+      if (isQuarterlyFormCode(formCode)) {
+        return { returnPeriod: `Q${Math.ceil(m / 3)} ${y}`, periodEndDate: endDate, taxableYear: y, amendmentVersion };
+      }
+      if (isAnnualFormCode(formCode)) {
+        return { returnPeriod: `FY ${y}`, periodEndDate: endDate, taxableYear: y, amendmentVersion };
+      }
+      return { returnPeriod: `${MONTH_NAMES[m - 1]} ${y}`, periodEndDate: endDate, taxableYear: y, amendmentVersion };
+    }
+  }
+  if (rawPeriod) {
+    const yearMatch = /(20\d{2})/.exec(rawPeriod);
+    const y = yearMatch ? Number(yearMatch[1]) : (/* @__PURE__ */ new Date()).getFullYear();
+    return { returnPeriod: rawPeriod, periodEndDate: `${y}-12-31`, taxableYear: y, amendmentVersion };
+  }
+  const qtrFileMatch = /^(?:(0[1-9]|1[0-2]))?(20\d{2})Q([1-4])$/i.exec(filePeriodToken);
+  if (qtrFileMatch) {
+    const y = Number(qtrFileMatch[2]);
+    const q = Number(qtrFileMatch[3]);
+    const endMonths = { 1: "03-31", 2: "06-30", 3: "09-30", 4: "12-31" };
+    return {
+      returnPeriod: `Q${q} ${y}`,
+      periodEndDate: `${y}-${endMonths[q]}`,
+      taxableYear: y,
+      amendmentVersion
+    };
+  }
+  const fullDateMatch = /^(0[1-9]|1[0-2])([0-2]\d|3[01])(20\d{2})$/.exec(filePeriodToken);
+  if (fullDateMatch) {
+    const m = Number(fullDateMatch[1]);
+    const d = Number(fullDateMatch[2]);
+    const y = Number(fullDateMatch[3]);
+    const endDate = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    if (isQuarterlyFormCode(formCode)) {
+      return { returnPeriod: `Q${Math.ceil(m / 3)} ${y}`, periodEndDate: endDate, taxableYear: y, amendmentVersion };
+    }
+    if (isAnnualFormCode(formCode)) {
+      return { returnPeriod: `FY ${y}`, periodEndDate: endDate, taxableYear: y, amendmentVersion };
+    }
+    return {
+      returnPeriod: `${MONTH_NAMES[m - 1] || fullDateMatch[1]} ${y}`,
+      periodEndDate: endDate,
+      taxableYear: y,
+      amendmentVersion
+    };
+  }
+  const monthYearMatch = /^(0[1-9]|1[0-2])(20\d{2})$/.exec(filePeriodToken);
+  if (monthYearMatch) {
+    const m = Number(monthYearMatch[1]);
+    const y = Number(monthYearMatch[2]);
+    const endDate = `${y}-${String(m).padStart(2, "0")}-${daysInMonth(y, m)}`;
+    if (isQuarterlyFormCode(formCode)) {
+      return { returnPeriod: `Q${Math.ceil(m / 3)} ${y}`, periodEndDate: endDate, taxableYear: y, amendmentVersion };
+    }
+    if (isAnnualFormCode(formCode)) {
+      return { returnPeriod: `FY ${y}`, periodEndDate: endDate, taxableYear: y, amendmentVersion };
+    }
+    return {
+      returnPeriod: `${MONTH_NAMES[m - 1] || monthYearMatch[1]} ${y}`,
+      periodEndDate: endDate,
+      taxableYear: y,
+      amendmentVersion
+    };
+  }
+  const annualFileMatch = /^(20\d{2})$/.exec(filePeriodToken);
+  if (annualFileMatch) {
+    const y = Number(annualFileMatch[1]);
+    return { returnPeriod: `FY ${y}`, periodEndDate: `${y}-12-31`, taxableYear: y, amendmentVersion };
+  }
+  const legacyFileMatch = /(\d{2})(\d{2})(20\d{2})/.exec(filename.replace(/v20\d{2}/gi, ""));
+  if (legacyFileMatch) {
+    const m = Number(legacyFileMatch[1]);
+    const d = Number(legacyFileMatch[2]);
+    const y = Number(legacyFileMatch[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const endDate = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      if (isQuarterlyFormCode(formCode)) {
+        return { returnPeriod: `Q${Math.ceil(m / 3)} ${y}`, periodEndDate: endDate, taxableYear: y, amendmentVersion };
+      }
+      if (isAnnualFormCode(formCode)) {
+        return { returnPeriod: `FY ${y}`, periodEndDate: endDate, taxableYear: y, amendmentVersion };
+      }
       return {
-        returnPeriod: `${monthNames[m - 1]} ${y}`,
-        periodEndDate: `${y}-${String(m).padStart(2, "0")}-28`,
-        taxableYear: y
+        returnPeriod: `${MONTH_NAMES[m - 1] || legacyFileMatch[1]} ${y}`,
+        periodEndDate: endDate,
+        taxableYear: y,
+        amendmentVersion
       };
     }
   }
   const yr = (/* @__PURE__ */ new Date()).getFullYear();
-  return { returnPeriod: `FY ${yr}`, periodEndDate: `${yr}-12-31`, taxableYear: yr };
+  return { returnPeriod: `FY ${yr}`, periodEndDate: `${yr}-12-31`, taxableYear: yr, amendmentVersion };
 }
-function inferFormCode(filename, tags) {
+function inferFormCodeAndRevision(filename, tags) {
   const fromTag = pickTag(tags, ["formCode", "frmCode", "txtFormCode", "birForm", "formType", "form"]);
-  if (fromTag) return normalizeFormCode(fromTag);
-  const fnMatch = /(1701Q|1701A|1701|1702-?RT|1702Q|2551Q|2550Q|0619-?E|1601-?EQ|1601-?C|1604-?E|1604-?C|0605)/i.exec(filename);
-  if (fnMatch) return normalizeFormCode(fnMatch[1]);
-  return "";
+  if (fromTag) {
+    return {
+      formCode: normalizeFormCode(fromTag),
+      formRevision: extractFormRevision(fromTag)
+    };
+  }
+  const fnMatch = /(1701Qv20\d{2}|1701Av20\d{2}|1701v20\d{2}|1700v20\d{2}|1702-?RTv20\d{2}|1702-?EXv20\d{2}|1702-?MXv20\d{2}|1702Qv20\d{2}|2551Qv20\d{2}|2550Qv20\d{2}|2550Mv20\d{2}|0619-?Ev20\d{2}|0619-?Fv20\d{2}|1601-?EQv20\d{2}|1601-?FQv20\d{2}|1601-?Cv20\d{2}|1600-?PTv20\d{2}|1600-?VTv20\d{2}|1604-?Ev20\d{2}|1604-?Cv20\d{2}|0605v20\d{2}|1701Q|1701A|1701|1700|1702-?RT|1702-?EX|1702-?MX|1702Q|2551Q|2550Q|2550M|0619-?E|0619-?F|1601-?EQ|1601-?FQ|1601-?C|1600-?PT|1600-?VT|1604-?E|1604-?C|0605)/i.exec(
+    filename
+  );
+  if (fnMatch) {
+    return {
+      formCode: normalizeFormCode(fnMatch[1]),
+      formRevision: extractFormRevision(fnMatch[1])
+    };
+  }
+  const fromPrefix = pickTag(tags, ["__ebirformprefix"]);
+  if (fromPrefix) {
+    return {
+      formCode: normalizeFormCode(fromPrefix),
+      formRevision: extractFormRevision(fromPrefix)
+    };
+  }
+  return { formCode: "", formRevision: "" };
 }
 function isTruthyFlag(val) {
   const lower = val.trim().toLowerCase();
@@ -735,7 +1003,7 @@ function isExplicitlyDraftOrUnfiled(val) {
   const lower = val.trim().toLowerCase();
   return lower === "draft" || lower === "unfiled" || lower === "unsent" || lower === "saved" || lower === "pending" || lower === "incomplete" || lower === "false" || lower === "no" || lower === "0";
 }
-function parseEbirXml(xmlContent, sourceFile, sourcePath, fileHash) {
+function parseEbirXml(xmlContent, sourceFile, sourcePath, fileHash, fallbackDate) {
   const trimmed = (xmlContent || "").trim();
   if (!trimmed.startsWith("<") || !trimmed.includes(">")) {
     return {
@@ -759,7 +1027,7 @@ function parseEbirXml(xmlContent, sourceFile, sourcePath, fileHash) {
       exclusionReason: "No readable BIR XML fields found."
     };
   }
-  const formCode = inferFormCode(sourceFile, tags);
+  const { formCode, formRevision } = inferFormCodeAndRevision(sourceFile, tags);
   if (!formCode) {
     return {
       isValidXml: false,
@@ -767,11 +1035,25 @@ function parseEbirXml(xmlContent, sourceFile, sourcePath, fileHash) {
       exclusionReason: "Unable to determine BIR form code."
     };
   }
-  const rawTin = pickTag(tags, ["tin", "txtTIN", "txtTIN1", "taxpayerTIN"]);
-  const tin = normalizeTin(rawTin);
-  const rawBranch = pickTag(tags, ["branchCode", "txtBranchCode", "branch", "txtBranch"]);
+  const fnTinMatch = /^(\d{9})(\d{5})?-/.exec(sourceFile.trim());
+  let rawTin = pickTag(tags, ["tin", "txtTIN", "taxpayerTIN"]);
+  let tin = normalizeTin(rawTin);
+  if (tin.length !== 9) {
+    const t1 = pickTag(tags, ["txtTIN1", "tin1", "confirmtin1"]).replace(/\D/g, "");
+    const t2 = pickTag(tags, ["txtTIN2", "tin2", "confirmtin2"]).replace(/\D/g, "");
+    const t3 = pickTag(tags, ["txtTIN3", "tin3", "confirmtin3"]).replace(/\D/g, "");
+    const combined = `${t1}${t2}${t3}`;
+    if (combined.length >= 9) {
+      rawTin = combined;
+      tin = normalizeTin(combined);
+    } else if (fnTinMatch?.[1]) {
+      rawTin = fnTinMatch[1];
+      tin = normalizeTin(fnTinMatch[1]);
+    }
+  }
+  const rawBranch = pickTag(tags, ["branchCode", "txtBranchCode", "branch", "txtBranch", "tin4", "txtTIN4", "confirmtin4"]) || fnTinMatch?.[2] || "";
   const branchCode = rawBranch ? rawBranch.replace(/\D/g, "").padStart(5, "0").slice(0, 5) : "00000";
-  const taxpayerName = pickTag(tags, ["taxpayerName", "txtTaxpayerName", "registeredName", "name"]);
+  const taxpayerName = pickTag(tags, ["taxpayerName", "txtTaxpayerName", "txtTPName", "registeredName", "name", "fn"]);
   const filingStatusRaw = pickTag(tags, ["filingStatus", "status", "submissionStatus", "txtStatus"]);
   const confirmNo = pickTag(tags, [
     "confirmationNumber",
@@ -786,8 +1068,10 @@ function parseEbirXml(xmlContent, sourceFile, sourcePath, fileHash) {
   const dateFiledRaw = pickTag(tags, ["dateFiled", "txtDateFiled", "filingDate", "dateSubmitted", "submittedAt"]);
   const dateFiled = parseIsoDate(dateFiledRaw);
   const periodInfo = derivePeriodFromFilenameOrTags(sourceFile, tags, formCode);
+  const isInRdoCopyFolder = /(?:^|[\\/])IAF_RDO_Copy(?:[\\/]|$)/i.test(sourcePath);
+  const hasEmailSubmissionStamp = /#[^#@\s]+@[^#\s]+\.[^#\s]+#/i.test(sourceFile);
   const explicitlyUnfiled = filingStatusRaw && isExplicitlyDraftOrUnfiled(filingStatusRaw) || emailConfirmedRaw && isExplicitlyDraftOrUnfiled(emailConfirmedRaw);
-  const hasProofOfFiling = confirmNo.length >= 4 || Boolean(dateFiled) || filingStatusRaw && isTruthyFlag(filingStatusRaw) || emailConfirmedRaw && isTruthyFlag(emailConfirmedRaw);
+  const hasProofOfFiling = confirmNo.length >= 4 || Boolean(dateFiled) || filingStatusRaw && isTruthyFlag(filingStatusRaw) || emailConfirmedRaw && isTruthyFlag(emailConfirmedRaw) || isInRdoCopyFolder || hasEmailSubmissionStamp;
   if (explicitlyUnfiled || !hasProofOfFiling) {
     return {
       isValidXml: true,
@@ -799,33 +1083,54 @@ function parseEbirXml(xmlContent, sourceFile, sourcePath, fileHash) {
     };
   }
   const grossSales = parseMoney(
-    pickTag(tags, ["grossSales", "txtGrossSales", "sales", "totalSales", "grossReceipts", "txtTotalSales"])
+    pickTag(tags, ["grossSales", "txtGrossSales", "sales", "totalSales", "txtTotalSales", "grossReceipts"])
   );
   const taxableIncome = parseMoney(
-    pickTag(tags, ["taxableIncome", "txtTaxableIncome", "netTaxableIncome", "taxBase", "txtTaxBase"])
+    pickTag(tags, ["taxableIncome", "txtTaxableIncome", "netTaxableIncome", "taxBase", "txtTaxBase", "txtTotalIncome"])
   );
   const taxDue = parseMoney(
-    pickTag(tags, ["taxDue", "txtTaxDue", "incomeTaxDue", "totalTaxDue", "percentageTaxDue", "vatPayable"])
+    pickTag(tags, [
+      "taxDue",
+      "txtTaxDue",
+      "incomeTaxDue",
+      "totalTaxDue",
+      "txtTotalTaxDue",
+      "percentageTaxDue",
+      "vatPayable",
+      "txtTotalTaxRequired",
+      "txtTotalTaxesWithheld",
+      "txtTaxWithheld",
+      "txtRemittance"
+    ])
   );
   const taxCredits = parseMoney(
-    pickTag(tags, ["taxCredits", "txtTaxCredits", "totalTaxCredits", "creditableTax", "totalPayments"])
+    pickTag(tags, ["taxCredits", "txtTaxCredits", "totalTaxCredits", "txtTotalTaxCredits", "creditableTax", "totalPayments", "txtLessCredits"])
   );
-  const penalties = parseMoney(
-    pickTag(tags, ["penalties", "txtPenalties", "totalPenalties", "surchargeAndInterest"])
+  let penalties = parseMoney(
+    pickTag(tags, ["penalties", "txtPenalties", "totalPenalties", "txtTotalPenalties", "surchargeAndInterest"])
   );
+  if (penalties === 0) {
+    const surcharge = parseMoney(pickTag(tags, ["txtSurcharge", "surcharge"]));
+    const interest = parseMoney(pickTag(tags, ["txtInterest", "interest"]));
+    const compromise = parseMoney(pickTag(tags, ["txtCompromise", "compromise"]));
+    penalties = Math.round((surcharge + interest + compromise) * 100) / 100;
+  }
   const amountPayableRaw = pickTag(tags, [
     "totalAmountPayable",
     "txtTotalAmountPayable",
     "amountPayable",
     "netTaxPayable",
     "txtNetTaxPayable",
+    "txtNetAmountPayable",
+    "txtTaxPayable",
     "payable"
   ]);
   const amountPayable = amountPayableRaw ? parseMoney(amountPayableRaw) : Math.max(0, Math.round((taxDue - taxCredits + penalties) * 100) / 100);
-  const amountPaidRaw = pickTag(tags, ["amountPaid", "txtAmountPaid", "paidAmount", "totalPaid"]);
+  const amountPaidRaw = pickTag(tags, ["amountPaid", "txtAmountPaid", "txtTaxPaid", "paidAmount", "totalPaid"]);
   const amountPaid = amountPaidRaw ? parseMoney(amountPaidRaw) : amountPayable;
-  const formVersion = pickTag(tags, ["formVersion", "version", "eBirVersion", "packageVersion"]) || "v7.9";
-  const notes = pickTag(tags, ["notes", "remarks", "txtRemarks"]);
+  const formVersion = pickTag(tags, ["formVersion", "version", "eBirVersion", "packageVersion"]) || formRevision || "v7.9";
+  const rawNotes = pickTag(tags, ["notes", "remarks", "txtRemarks"]);
+  const notes = rawNotes || (periodInfo.amendmentVersion ? `Amended return (${periodInfo.amendmentVersion})` : "");
   return {
     isValidXml: true,
     isFiled: true,
@@ -845,8 +1150,8 @@ function parseEbirXml(xmlContent, sourceFile, sourcePath, fileHash) {
       returnPeriod: periodInfo.returnPeriod,
       periodEndDate: periodInfo.periodEndDate,
       taxableYear: periodInfo.taxableYear,
-      dateFiled: dateFiled || periodInfo.periodEndDate,
-      confirmationNumber: confirmNo || `XML-${fileHash.slice(0, 10).toUpperCase()}`,
+      dateFiled: dateFiled || fallbackDate || periodInfo.periodEndDate,
+      confirmationNumber: confirmNo || `${isInRdoCopyFolder || hasEmailSubmissionStamp ? "IAF" : "XML"}-${fileHash.slice(0, 10).toUpperCase()}`,
       grossSales,
       taxableIncome,
       taxDue,
@@ -1031,6 +1336,35 @@ function isRealFile(filePath) {
     return false;
   }
 }
+var SKIP_PROFILE_SCAN_DIRS = /* @__PURE__ */ new Set([
+  "iaf_rdo_copy",
+  "saves",
+  "savefile",
+  "success",
+  "logfile",
+  "node_modules",
+  ".git",
+  "jre",
+  "java",
+  "bin",
+  "lib",
+  "help",
+  "docs",
+  "xslt",
+  "xsd",
+  "schema",
+  "schemas",
+  "fonts",
+  "images",
+  "img",
+  "css",
+  "js",
+  "classes",
+  "logs",
+  "temp",
+  "tmp",
+  "install"
+]);
 function isProfileCandidatePath(fullPath) {
   const parts = fullPath.split(/[\\/]/).map((p) => p.toLowerCase());
   const base = parts[parts.length - 1] ?? "";
@@ -1051,6 +1385,7 @@ function collectProfileCandidateFiles(rootDir, depth = 0, out = []) {
     const bPrio = PROFILE_DIR_NAMES.has(b.name.toLowerCase()) || /profile|taxpayer/i.test(b.name) ? 0 : 1;
     return aPrio - bPrio || a.name.localeCompare(b.name);
   });
+  const insideProfileDir = rootDir.split(/[\\/]/).some((part) => PROFILE_DIR_NAMES.has(part.toLowerCase()));
   for (const entry of sorted) {
     if (out.length >= MAX_SCAN_FILES) break;
     if (entry.isSymbolicLink()) continue;
@@ -1058,11 +1393,12 @@ function collectProfileCandidateFiles(rootDir, depth = 0, out = []) {
     if (!full.startsWith(rootDir + path2.sep)) continue;
     if (entry.isDirectory()) {
       const lower = entry.name.toLowerCase();
-      if (lower === "iaf_rdo_copy" || lower === "saves" || lower === "node_modules") continue;
+      if (SKIP_PROFILE_SCAN_DIRS.has(lower)) continue;
       collectProfileCandidateFiles(full, depth + 1, out);
     } else if (entry.isFile()) {
       const ext = path2.extname(entry.name).toLowerCase();
-      if (PROFILE_EXTENSIONS.has(ext) && isProfileCandidatePath(full)) {
+      const allowedExt = PROFILE_EXTENSIONS.has(ext) || insideProfileDir && ext === "";
+      if (allowedExt && isProfileCandidatePath(full)) {
         out.push(full);
       }
     }
@@ -1214,6 +1550,131 @@ function mapPairsToProfileRecord(sourcePath, rawPairs, fieldMap) {
     zipCode: get("zipCode"),
     email: get("email"),
     contactNumber: get("contactNumber")
+  };
+}
+function safeDecodeUriComponent(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+function cleanEbirDivValue(raw) {
+  const decoded = safeDecodeUriComponent(raw).trim();
+  return decoded === "*" ? "" : decoded;
+}
+function inspectEbirDivProfileContent(filePath, content) {
+  const cleaned = content.replace(/^\uFEFF/, "");
+  const divRe = /<div(?:\s[^>]*)?>([\s\S]*?)<\/div>/gi;
+  const pairs = {};
+  const orderedKeys = [];
+  let divCount = 0;
+  let m;
+  while ((m = divRe.exec(cleaned)) !== null) {
+    const inner = m[1].trim();
+    const eq = inner.indexOf("=");
+    if (eq <= 0) continue;
+    const key = inner.slice(0, eq).trim();
+    if (!/^[A-Za-z0-9_.-]+$/.test(key)) continue;
+    let rawVal = inner.slice(eq + 1);
+    const trailingToken = `${key}=`;
+    if (rawVal.endsWith(trailingToken)) {
+      rawVal = rawVal.slice(0, rawVal.length - trailingToken.length);
+    }
+    const val = cleanEbirDivValue(rawVal);
+    pairs[key] = val;
+    if (!orderedKeys.includes(key)) orderedKeys.push(key);
+    divCount++;
+  }
+  if (divCount < 2) return null;
+  const lowerPairs = {};
+  for (const [k, v] of Object.entries(pairs)) {
+    lowerPairs[k.toLowerCase()] = v;
+  }
+  const pick = (...keys) => {
+    for (const k of keys) {
+      const val = lowerPairs[k.toLowerCase()];
+      if (val !== void 0 && val !== "") return val;
+    }
+    return "";
+  };
+  const tin1 = pick("tin1", "confirmtin1", "txttin1").replace(/\D/g, "");
+  const tin2 = pick("tin2", "confirmtin2", "txttin2").replace(/\D/g, "");
+  const tin3 = pick("tin3", "confirmtin3", "txttin3").replace(/\D/g, "");
+  const combinedSplitTin = `${tin1}${tin2}${tin3}`;
+  const rawTin = combinedSplitTin.length >= 9 ? combinedSplitTin : pick("tin", "txttin", "tptin");
+  const tin9 = normalizeTin(rawTin);
+  const rawBranch = pick("tin4", "confirmtin4", "branchcode", "branch", "txtbranchcode");
+  const branchDigits = rawBranch.replace(/\D/g, "");
+  const branchCode = (branchDigits || "00000").padStart(5, "0").slice(0, 5);
+  const lastName = pick("ln", "lname", "lastname", "surname");
+  const firstName = pick("fname", "firstname", "givenname");
+  const middleName = pick("mn", "mname", "middlename");
+  const composedFromParts = lastName || firstName || middleName ? formatEbirTaxpayerName({ lastName, firstName, middleName }) : "";
+  const rawFullName = pick("fn", "fullname", "taxpayername", "txttpname", "regname", "registeredname", "name");
+  const fullName = composedFromParts || normalizeEbirIndividualName(rawFullName);
+  if (tin9.length !== 9 && !fullName) return null;
+  const fieldMap = {};
+  if (combinedSplitTin.length >= 9 || "tin1" in lowerPairs) {
+    fieldMap.tin = "tin1+tin2+tin3";
+  } else if ("tin" in lowerPairs) {
+    fieldMap.tin = "tin";
+  }
+  if ("tin4" in lowerPairs) fieldMap.branchCode = "tin4";
+  if ("fn" in lowerPairs || rawFullName) fieldMap.fullName = "fn";
+  if ("tn" in lowerPairs || "tradename" in lowerPairs) fieldMap.tradeName = "tn";
+  if ("rdo" in lowerPairs) fieldMap.rdoCode = "rdo";
+  if ("lob" in lowerPairs) fieldMap.lineOfBusiness = "lob";
+  if ("psic" in lowerPairs) fieldMap.psicCode = "psic";
+  if ("regaddr" in lowerPairs) fieldMap.streetAddress = "regAddr";
+  if ("brgy" in lowerPairs) fieldMap.barangay = "brgy";
+  if ("city" in lowerPairs) fieldMap.cityMunicipality = "city";
+  if ("prov" in lowerPairs) fieldMap.province = "prov";
+  if ("zip" in lowerPairs) fieldMap.zipCode = "zip";
+  if ("email" in lowerPairs || "confirmemail" in lowerPairs) fieldMap.email = "email";
+  if ("telno" in lowerPairs) fieldMap.contactNumber = "telNo";
+  const declMatch = /^(<\?xml[^?]*\?>)/i.exec(cleaned.trimStart());
+  const rec = {
+    sourcePath: filePath,
+    tin: tin9.length === 9 ? formatTin(tin9) : rawTin,
+    branchCode,
+    fullName,
+    tradeName: pick("tn", "tradename", "businessname"),
+    rdoCode: pick("rdo", "rdocode", "txtrdo"),
+    lineOfBusiness: pick("lob", "lineofbusiness"),
+    psicCode: pick("psic", "psiccode"),
+    streetAddress: pick("regaddr", "streetaddress", "address", "street"),
+    barangay: pick("brgy", "barangay"),
+    cityMunicipality: pick("city", "citymunicipality", "municipality"),
+    province: pick("prov", "province"),
+    zipCode: pick("zip", "zipcode", "postalcode"),
+    email: pick("email", "confirmemail", "emailaddress"),
+    contactNumber: pick("telno", "contactnumber", "contact", "mobile", "phone")
+  };
+  return {
+    format: {
+      detected: true,
+      scannedDirectory: path2.dirname(filePath),
+      sourcePath: filePath,
+      sourceFilename: path2.basename(filePath),
+      format: "ebir_div_xml",
+      xmlDeclaration: declMatch ? declMatch[1] : "<?xml version='1.0'?>",
+      containerTag: null,
+      entryTag: "div",
+      usesAttributes: false,
+      delimiter: null,
+      hasHeader: false,
+      lineEnding: detectLineEnding(cleaned),
+      indent: "        ",
+      tinStyle: "compact",
+      branchStyle: branchDigits.length === 3 ? "3digit" : "5digit",
+      filenamePattern: detectFilenamePattern(path2.basename(filePath), false),
+      fieldMap,
+      sampleFilesScanned: 1,
+      sampleProfilesFound: 1,
+      notes: `Detected official eBIRForms profile XML (<div>key=val</div>) in ${path2.basename(filePath)}.`
+    },
+    profiles: [rec]
   };
 }
 function inspectXmlProfileContent(filePath, content) {
@@ -1559,9 +2020,30 @@ function emptyDetectedFormat(scannedDirectory, notes) {
   };
 }
 function scanAndAdaptEbirProfiles(directories) {
+  const expandedInputs = [];
+  for (const raw of directories) {
+    const trimmed = (raw || "").trim();
+    if (!trimmed || trimmed.includes("\0")) continue;
+    expandedInputs.push(trimmed);
+    const resolved = path2.resolve(trimmed);
+    const base = path2.basename(resolved).toLowerCase();
+    if (base === "iaf_rdo_copy" || base === "saves" || base === "savefile" || base === "profile" || base === "profiles") {
+      expandedInputs.push(path2.dirname(resolved));
+    }
+  }
+  if (process.platform === "win32") {
+    try {
+      for (const entry of fs2.readdirSync("C:\\", { withFileTypes: true })) {
+        if (entry.isDirectory() && /^ebirforms/i.test(entry.name)) {
+          expandedInputs.push(path2.join("C:\\", entry.name));
+        }
+      }
+    } catch {
+    }
+  }
   const existingDirs = Array.from(
     new Set(
-      directories.map((d) => d.trim()).filter((d) => Boolean(d) && !d.includes("\0")).map((d) => path2.resolve(d)).filter((d) => {
+      expandedInputs.map((d) => path2.resolve(d)).filter((d) => {
         try {
           return fs2.existsSync(d) && fs2.statSync(d).isDirectory();
         } catch {
@@ -1582,10 +2064,13 @@ function scanAndAdaptEbirProfiles(directories) {
   let bestFormat = null;
   const allProfiles = [];
   const seenTins = /* @__PURE__ */ new Set();
+  const seenFiles = /* @__PURE__ */ new Set();
   let totalFilesScanned = 0;
   for (const dir of existingDirs) {
     const candidates = collectProfileCandidateFiles(dir);
     for (const filePath of candidates) {
+      if (seenFiles.has(filePath)) continue;
+      seenFiles.add(filePath);
       if (!isRealFile(filePath)) continue;
       totalFilesScanned++;
       let content;
@@ -1594,9 +2079,9 @@ function scanAndAdaptEbirProfiles(directories) {
       } catch {
         continue;
       }
-      const detected = inspectXmlProfileContent(filePath, content) || inspectJsonProfileContent(filePath, content) || inspectKeyValueContent(filePath, content) || inspectDelimitedContent(filePath, content);
+      const detected = inspectEbirDivProfileContent(filePath, content) || inspectXmlProfileContent(filePath, content) || inspectJsonProfileContent(filePath, content) || inspectKeyValueContent(filePath, content) || inspectDelimitedContent(filePath, content);
       if (!detected) continue;
-      if (!bestFormat || detected.format.format === "xml_shared" && bestFormat.format !== "xml_shared" || detected.profiles.length > bestFormat.sampleProfilesFound) {
+      if (!bestFormat || detected.format.format === "ebir_div_xml" && bestFormat.format !== "ebir_div_xml" || detected.format.format === "xml_shared" && bestFormat.format !== "xml_shared" && bestFormat.format !== "ebir_div_xml" || detected.profiles.length > bestFormat.sampleProfilesFound) {
         bestFormat = detected.format;
       }
       for (const rec of detected.profiles) {
@@ -1677,6 +2162,71 @@ function writeProfileInAdaptedFormat(profile, fmt) {
   }
   try {
     const eol = fmt.lineEnding;
+    if (fmt.format === "ebir_div_xml") {
+      const targetDir = path2.dirname(fmt.sourcePath);
+      const br5 = formatBranchForEbir(profile.branchCode, "5digit");
+      let targetPath = path2.join(targetDir, `${tin9}${br5}.xml`);
+      try {
+        for (const fname of fs2.readdirSync(targetDir)) {
+          if (!fname.toLowerCase().endsWith(".xml")) continue;
+          const candidate = path2.join(targetDir, fname);
+          if (!isRealFile(candidate)) continue;
+          const raw = fs2.readFileSync(candidate, "utf8");
+          const parsed = inspectEbirDivProfileContent(candidate, raw);
+          if (parsed && parsed.profiles[0] && normalizeTin(parsed.profiles[0].tin) === tin9) {
+            targetPath = candidate;
+            break;
+          }
+        }
+      } catch {
+      }
+      const exists = fs2.existsSync(targetPath);
+      let existingFormType = profile.requiredForms[0] || "";
+      if (exists) {
+        try {
+          const existingRaw = fs2.readFileSync(targetPath, "utf8");
+          const ftMatch = /<div>formType=([^<]*?)formType=<\/div>/i.exec(existingRaw);
+          if (ftMatch && ftMatch[1]) {
+            existingFormType = safeDecodeUriComponent(ftMatch[1]);
+          }
+        } catch {
+        }
+      }
+      const addrParts = [
+        profile.streetAddress,
+        profile.barangay,
+        profile.cityMunicipality,
+        profile.province
+      ].map((s) => s.trim()).filter(Boolean).join(", ");
+      const fullName = profile.classification.startsWith("Non-Individual") ? profile.fullName.trim() : normalizeEbirIndividualName(profile.fullName);
+      const kvPairs = [
+        ["fn", fullName],
+        ["tin1", tin9.slice(0, 3)],
+        ["tin2", tin9.slice(3, 6)],
+        ["tin3", tin9.slice(6, 9)],
+        ["tin4", br5],
+        ["rdo", profile.rdoCode.trim() || "*"],
+        ["lob", profile.lineOfBusiness.trim() || "*"],
+        ["regAddr", addrParts || "*"],
+        ["zip", profile.zipCode.trim() || "*"],
+        ["telNo", profile.contactNumber.trim() || "*"],
+        ["email", profile.email.trim()],
+        ["confirmtin1", tin9.slice(0, 3)],
+        ["confirmtin2", tin9.slice(3, 6)],
+        ["confirmtin3", tin9.slice(6, 9)],
+        ["confirmtin4", br5],
+        ["confirmemail", profile.email.trim()]
+      ];
+      if (existingFormType) {
+        kvPairs.push(["formType", existingFormType]);
+      }
+      const enc = (v) => v === "*" ? "*" : encodeURIComponent(v);
+      const decl = fmt.xmlDeclaration || "<?xml version='1.0'?>";
+      const divs = kvPairs.map(([k, v]) => `<div>${k}=${enc(v)}${k}=</div>`).join("        ");
+      const output = `${decl}        ${divs}                All Rights Reserved BIR 2014.${eol}`;
+      fs2.writeFileSync(targetPath, output, "utf8");
+      return { ok: true, action: exists ? "updated" : "created", path: targetPath };
+    }
     if (fmt.format === "xml_shared" && fmt.containerTag && fmt.entryTag) {
       const content = fs2.readFileSync(fmt.sourcePath, "utf8");
       const newBlock = buildAdaptedXmlEntry(profile, fmt);
@@ -1913,6 +2463,15 @@ function extractTinsFromText(content) {
       if (tin9 !== "000000000") {
         found.add(tin9);
       }
+    }
+  }
+  const t1 = /<div>(?:confirm)?tin1=(\d{3})(?:confirm)?tin1=<\/div>/i.exec(content)?.[1];
+  const t2 = /<div>(?:confirm)?tin2=(\d{3})(?:confirm)?tin2=<\/div>/i.exec(content)?.[1];
+  const t3 = /<div>(?:confirm)?tin3=(\d{3})(?:confirm)?tin3=<\/div>/i.exec(content)?.[1];
+  if (t1 && t2 && t3) {
+    const combined = `${t1}${t2}${t3}`;
+    if (combined !== "000000000") {
+      found.add(combined);
     }
   }
   return Array.from(found);
@@ -2205,6 +2764,7 @@ function getDb() {
   if (dbInstance) return dbInstance;
   ensureDir(DEFAULT_DATA_DIR);
   const db = new DatabaseSync(DB_PATH);
+  db.exec("PRAGMA busy_timeout = 5000;");
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA foreign_keys = ON;");
   initializeSchema(db);
@@ -2325,32 +2885,8 @@ function initializeSchema(db) {
       UNIQUE(profile_id, file_hash)
     );
 
-    CREATE TABLE IF NOT EXISTS savings_entries (
-      id TEXT PRIMARY KEY,
-      profile_id INTEGER NOT NULL DEFAULT 1,
-      entry_type TEXT NOT NULL CHECK (entry_type IN ('deposit', 'withdrawal', 'tax_payment')),
-      form_code TEXT NOT NULL,
-      taxable_period TEXT NOT NULL,
-      amount REAL NOT NULL CHECK (amount >= 0),
-      entry_date TEXT NOT NULL,
-      reference TEXT NOT NULL DEFAULT '',
-      notes TEXT NOT NULL DEFAULT '',
-      created_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_savings_date
-      ON savings_entries (entry_date DESC);
-
-    CREATE TABLE IF NOT EXISTS savings_targets (
-      id TEXT PRIMARY KEY,
-      profile_id INTEGER NOT NULL DEFAULT 1,
-      form_code TEXT NOT NULL,
-      taxable_period TEXT NOT NULL,
-      due_date TEXT NOT NULL,
-      target_amount REAL NOT NULL CHECK (target_amount >= 0),
-      notes TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL
-    );
+    DROP TABLE IF EXISTS savings_entries;
+    DROP TABLE IF EXISTS savings_targets;
 
     CREATE TABLE IF NOT EXISTS scan_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2463,12 +2999,6 @@ function initializeSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_returns_date_filed
       ON filed_returns (profile_id, date_filed DESC);
   `);
-  if (!tableHasColumn(db, "savings_entries", "profile_id")) {
-    db.exec(`ALTER TABLE savings_entries ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1;`);
-  }
-  if (!tableHasColumn(db, "savings_targets", "profile_id")) {
-    db.exec(`ALTER TABLE savings_targets ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1;`);
-  }
   if (!tableHasColumn(db, "scan_logs", "profile_id")) {
     db.exec(`ALTER TABLE scan_logs ADD COLUMN profile_id INTEGER NOT NULL DEFAULT 1;`);
   }
@@ -2476,7 +3006,9 @@ function initializeSchema(db) {
   if (Number(profileCountRow.cnt) === 0) {
     if (tableExists(db, "taxpayer_profile")) {
       const legacy = db.prepare("SELECT * FROM taxpayer_profile WHERE id = 1").get();
-      if (legacy) {
+      const legacyName = String(legacy?.full_name ?? "").trim();
+      const legacyTin = String(legacy?.tin ?? "").trim();
+      if (legacy && (legacyName || legacyTin)) {
         db.prepare(`
           INSERT INTO profiles (
             id, full_name, trade_name, tin, branch_code, rdo_code, rdo_name,
@@ -2487,9 +3019,9 @@ function initializeSchema(db) {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           1,
-          String(legacy.full_name ?? ""),
+          legacyName,
           String(legacy.trade_name ?? ""),
-          String(legacy.tin ?? ""),
+          legacyTin,
           String(legacy.branch_code ?? "00000"),
           String(legacy.rdo_code ?? ""),
           String(legacy.rdo_name ?? ""),
@@ -2513,22 +3045,30 @@ function initializeSchema(db) {
           String(legacy.updated_at ?? (/* @__PURE__ */ new Date()).toISOString())
         );
         setMeta("active_profile_id", "1", db);
-      } else {
-        const newId = createBlankProfileRow(db);
-        setMeta("active_profile_id", String(newId), db);
       }
     } else {
-      const newId = createBlankProfileRow(db);
-      setMeta("active_profile_id", String(newId), db);
       setMeta("initialized_at", (/* @__PURE__ */ new Date()).toISOString(), db);
+    }
+  }
+  const emptyRows = db.prepare("SELECT id FROM profiles WHERE trim(full_name) = '' AND trim(tin) = ''").all();
+  for (const row of emptyRows) {
+    const hasReturns = Number(
+      db.prepare("SELECT COUNT(*) as cnt FROM filed_returns WHERE profile_id = ?").get(row.id).cnt
+    );
+    const hasAtts = Number(
+      db.prepare("SELECT COUNT(*) as cnt FROM return_attachments WHERE profile_id = ?").get(row.id).cnt
+    );
+    if (hasReturns === 0 && hasAtts === 0) {
+      db.prepare("DELETE FROM scan_logs WHERE profile_id = ?").run(row.id);
+      db.prepare("DELETE FROM profiles WHERE id = ?").run(row.id);
     }
   }
   const activeRaw = getMeta("active_profile_id", db);
   const activeId = Number(activeRaw);
-  const activeRow = Number.isFinite(activeId) ? db.prepare("SELECT id FROM profiles WHERE id = ?").get(activeId) : void 0;
+  const activeRow = Number.isFinite(activeId) && activeId > 0 ? db.prepare("SELECT id FROM profiles WHERE id = ?").get(activeId) : void 0;
   if (!activeRow) {
     const first = db.prepare("SELECT id FROM profiles ORDER BY id ASC LIMIT 1").get();
-    setMeta("active_profile_id", String(first.id), db);
+    setMeta("active_profile_id", first ? String(first.id) : "0", db);
   }
   const existingSettings = getMeta("settings_json", db);
   if (!existingSettings) {
@@ -2538,7 +3078,9 @@ function initializeSchema(db) {
       autoWatchIntervalSec: 30,
       fiscalYearFilter: "all",
       currencySymbol: "\u20B1",
-      deadlineNotificationsEnabled: true
+      deadlineNotificationsEnabled: true,
+      launchOnStartup: true,
+      minimizeToTray: true
     };
     setMeta("settings_json", JSON.stringify(defaults), db);
   }
@@ -2555,7 +3097,7 @@ function setMeta(key, value, db = getDb()) {
 }
 function getActiveProfileId(db = getDb()) {
   const raw = Number(getMeta("active_profile_id", db));
-  if (Number.isFinite(raw)) {
+  if (Number.isFinite(raw) && raw > 0) {
     const row = db.prepare("SELECT id FROM profiles WHERE id = ?").get(raw);
     if (row) return row.id;
   }
@@ -2564,9 +3106,7 @@ function getActiveProfileId(db = getDb()) {
     setMeta("active_profile_id", String(first.id), db);
     return first.id;
   }
-  const created = createBlankProfileRow(db);
-  setMeta("active_profile_id", String(created), db);
-  return created;
+  return 0;
 }
 function setActiveProfileId(id) {
   const db = getDb();
@@ -2583,7 +3123,9 @@ function getSettings() {
     autoWatchIntervalSec: 30,
     fiscalYearFilter: "all",
     currencySymbol: "\u20B1",
-    deadlineNotificationsEnabled: true
+    deadlineNotificationsEnabled: true,
+    launchOnStartup: true,
+    minimizeToTray: true
   };
   if (!raw) return defaults;
   try {
@@ -2595,7 +3137,9 @@ function getSettings() {
       autoWatchIntervalSec: Number.isFinite(parsed.autoWatchIntervalSec) ? Math.max(10, Math.min(300, Number(parsed.autoWatchIntervalSec))) : 30,
       fiscalYearFilter: parsed.fiscalYearFilter === "all" || typeof parsed.fiscalYearFilter === "number" ? parsed.fiscalYearFilter : "all",
       currencySymbol: typeof parsed.currencySymbol === "string" && parsed.currencySymbol.trim() ? parsed.currencySymbol.trim().slice(0, 4) : "\u20B1",
-      deadlineNotificationsEnabled: parsed.deadlineNotificationsEnabled !== void 0 ? Boolean(parsed.deadlineNotificationsEnabled) : true
+      deadlineNotificationsEnabled: parsed.deadlineNotificationsEnabled !== void 0 ? Boolean(parsed.deadlineNotificationsEnabled) : true,
+      launchOnStartup: parsed.launchOnStartup !== void 0 ? Boolean(parsed.launchOnStartup) : true,
+      minimizeToTray: parsed.minimizeToTray !== void 0 ? Boolean(parsed.minimizeToTray) : true
     };
   } catch {
     return defaults;
@@ -2603,7 +3147,10 @@ function getSettings() {
 }
 function saveSettings(next) {
   const current = getSettings();
-  const merged = { ...current, ...next };
+  const cleanNext = Object.fromEntries(
+    Object.entries(next).filter(([, value]) => value !== void 0)
+  );
+  const merged = { ...current, ...cleanNext };
   setMeta("settings_json", JSON.stringify(merged));
   return getSettings();
 }
@@ -2659,16 +3206,50 @@ function listProfiles() {
     updatedAt: String(r.updated_at ?? "")
   }));
 }
+function buildEmptyDefaultProfile(db) {
+  const storedDir = getMeta("default_ebir_directory", db);
+  const defaultDir = storedDir !== null ? storedDir : fs4.existsSync("C:\\eBIRForms") ? "C:\\eBIRForms" : "";
+  return {
+    id: 0,
+    fullName: "",
+    tradeName: "",
+    tin: "",
+    branchCode: "00000",
+    rdoCode: "",
+    rdoName: "",
+    classification: "Individual - Self-Employed / Professional",
+    taxRegime: "8_percent",
+    vatStatus: "Non-VAT (8% Option)",
+    lineOfBusiness: "",
+    psicCode: "",
+    registrationDate: "",
+    streetAddress: "",
+    barangay: "",
+    cityMunicipality: "",
+    province: "",
+    zipCode: "",
+    email: "",
+    contactNumber: "",
+    requiredForms: [],
+    ebirDirectory: defaultDir,
+    autoSyncEnabled: true,
+    matchTinOnSync: true,
+    updatedAt: ""
+  };
+}
 function getProfile(profileId) {
   const db = getDb();
   const id = profileId ?? getActiveProfileId(db);
-  const row = db.prepare("SELECT * FROM profiles WHERE id = ?").get(id);
-  if (!row) {
-    const fallbackId = getActiveProfileId(db);
-    const fallbackRow = db.prepare("SELECT * FROM profiles WHERE id = ?").get(fallbackId);
-    return mapProfileRow(fallbackRow);
+  if (id > 0) {
+    const row = db.prepare("SELECT * FROM profiles WHERE id = ?").get(id);
+    if (row) return mapProfileRow(row);
   }
-  return mapProfileRow(row);
+  const fallbackId = getActiveProfileId(db);
+  if (fallbackId > 0) {
+    const fallbackRow = db.prepare("SELECT * FROM profiles WHERE id = ?").get(fallbackId);
+    if (fallbackRow) return mapProfileRow(fallbackRow);
+  }
+  return buildEmptyDefaultProfile(db);
 }
 function createProfile(partial) {
   const db = getDb();
@@ -2694,8 +3275,6 @@ function getProfileDeletePreview(id, candidateDirectories = []) {
     db.prepare("SELECT COUNT(*) as cnt FROM profiles").get().cnt
   );
   const filedCountRow = db.prepare("SELECT COUNT(*) as cnt FROM filed_returns WHERE profile_id = ?").get(id);
-  const savingsCountRow = db.prepare("SELECT COUNT(*) as cnt FROM savings_entries WHERE profile_id = ?").get(id);
-  const targetsCountRow = db.prepare("SELECT COUNT(*) as cnt FROM savings_targets WHERE profile_id = ?").get(id);
   const logsCountRow = db.prepare("SELECT COUNT(*) as cnt FROM scan_logs WHERE profile_id = ?").get(id);
   const attachmentRows = db.prepare("SELECT id, filename, size_bytes, storage_name FROM return_attachments WHERE profile_id = ?").all(id);
   const sourcePathRows = db.prepare("SELECT source_path FROM filed_returns WHERE profile_id = ?").all(id);
@@ -2730,8 +3309,6 @@ function getProfileDeletePreview(id, candidateDirectories = []) {
     dbCounts: {
       filedReturns: Number(filedCountRow.cnt),
       attachments: attachmentRows.length,
-      savingsEntries: Number(savingsCountRow.cnt),
-      savingsTargets: Number(targetsCountRow.cnt),
       scanLogs: Number(logsCountRow.cnt)
     },
     attachmentFiles: attachmentRows.map((a) => ({
@@ -2771,8 +3348,6 @@ function deleteProfile(id, options = {}) {
   }
   const attDelRes = db.prepare("DELETE FROM return_attachments WHERE profile_id = ?").run(id);
   const retDelRes = db.prepare("DELETE FROM filed_returns WHERE profile_id = ?").run(id);
-  const savDelRes = db.prepare("DELETE FROM savings_entries WHERE profile_id = ?").run(id);
-  const tgtDelRes = db.prepare("DELETE FROM savings_targets WHERE profile_id = ?").run(id);
   const logDelRes = db.prepare("DELETE FROM scan_logs WHERE profile_id = ?").run(id);
   db.prepare("DELETE FROM profiles WHERE id = ?").run(id);
   let ebirFilesDeleted = 0;
@@ -2787,23 +3362,18 @@ function deleteProfile(id, options = {}) {
     updatedPaths.push(...cleanup.updatedPaths);
     failedPaths.push(...cleanup.failedPaths);
   }
-  let isResetToBlank = false;
   const remaining = db.prepare("SELECT id FROM profiles ORDER BY id ASC LIMIT 1").get();
   if (remaining) {
     setMeta("active_profile_id", String(remaining.id), db);
   } else {
-    const newId = createBlankProfileRow(db);
-    setMeta("active_profile_id", String(newId), db);
-    isResetToBlank = true;
+    setMeta("active_profile_id", "0", db);
   }
   return {
     deletedProfileId: id,
-    deletedProfileName: profile.fullName || "Untitled Profile",
+    deletedProfileName: profile.fullName || (profile.tin ? `TIN ${profile.tin}` : "Taxpayer Profile"),
     dbDeleted: {
       filedReturns: Number(retDelRes.changes),
       attachments: Number(attDelRes.changes),
-      savingsEntries: Number(savDelRes.changes),
-      savingsTargets: Number(tgtDelRes.changes),
       scanLogs: Number(logDelRes.changes)
     },
     attachmentsDeleted,
@@ -2813,24 +3383,48 @@ function deleteProfile(id, options = {}) {
     updatedPaths,
     failedPaths,
     ebirDirectoryExists: matched.ebirDirectoryExists,
-    isResetToBlank
+    isResetToBlank: false
   };
 }
 function updateProfile(patch, profileId) {
   const db = getDb();
-  const targetId = profileId ?? getActiveProfileId(db);
+  let targetId = profileId ?? getActiveProfileId(db);
+  const cleanPatch = Object.fromEntries(
+    Object.entries(patch).filter(([, value]) => value !== void 0)
+  );
+  if (targetId <= 0) {
+    const hasIdentity = Boolean(
+      typeof cleanPatch.fullName === "string" && cleanPatch.fullName.trim() || typeof cleanPatch.tin === "string" && cleanPatch.tin.trim()
+    );
+    if (!hasIdentity) {
+      if (typeof cleanPatch.ebirDirectory === "string") {
+        setMeta("default_ebir_directory", cleanPatch.ebirDirectory.trim(), db);
+      }
+      return {
+        ...buildEmptyDefaultProfile(db),
+        ...cleanPatch,
+        id: 0
+      };
+    }
+    targetId = createBlankProfileRow(db, cleanPatch);
+    setMeta("active_profile_id", String(targetId), db);
+    return getProfile(targetId);
+  }
   const current = getProfile(targetId);
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const merged = {
     ...current,
-    ...patch,
+    ...cleanPatch,
     id: targetId,
-    requiredForms: Array.isArray(patch.requiredForms) ? Array.from(new Set(patch.requiredForms.map((c) => normalizeFormCode(String(c))).filter(Boolean))) : current.requiredForms,
-    tin: patch.tin !== void 0 ? formatTin(String(patch.tin)) : current.tin,
-    branchCode: patch.branchCode !== void 0 ? String(patch.branchCode).replace(/\D/g, "").padStart(5, "0").slice(0, 5) : current.branchCode,
+    requiredForms: Array.isArray(cleanPatch.requiredForms) ? Array.from(new Set(cleanPatch.requiredForms.map((c) => normalizeFormCode(String(c))).filter(Boolean))) : current.requiredForms,
+    tin: cleanPatch.tin !== void 0 ? formatTin(String(cleanPatch.tin)) : current.tin,
+    branchCode: cleanPatch.branchCode !== void 0 ? String(cleanPatch.branchCode).replace(/\D/g, "").padStart(5, "0").slice(0, 5) : current.branchCode,
     updatedAt: now
   };
   if (merged.tin === "Not set") merged.tin = "";
+  const str = (v) => typeof v === "string" ? v.trim() : "";
+  const classification = str(merged.classification) || current.classification;
+  const fullName = str(merged.fullName);
   db.prepare(`
     UPDATE profiles SET
       full_name = ?, trade_name = ?, tin = ?, branch_code = ?, rdo_code = ?, rdo_name = ?,
@@ -2840,27 +3434,27 @@ function updateProfile(patch, profileId) {
       ebir_directory = ?, auto_sync_enabled = ?, match_tin_on_sync = ?, updated_at = ?
     WHERE id = ?
   `).run(
-    merged.classification.startsWith("Non-Individual") ? merged.fullName.trim() : normalizeEbirIndividualName(merged.fullName),
-    merged.tradeName.trim(),
-    merged.tin.trim(),
-    merged.branchCode.trim(),
-    merged.rdoCode.trim(),
-    merged.rdoName.trim(),
-    merged.classification,
-    merged.taxRegime,
-    merged.vatStatus,
-    merged.lineOfBusiness.trim(),
-    merged.psicCode.trim(),
-    merged.registrationDate.trim(),
-    merged.streetAddress.trim(),
-    merged.barangay.trim(),
-    merged.cityMunicipality.trim(),
-    merged.province.trim(),
-    merged.zipCode.trim(),
-    merged.email.trim(),
-    merged.contactNumber.trim(),
+    classification.startsWith("Non-Individual") ? fullName : normalizeEbirIndividualName(fullName),
+    str(merged.tradeName),
+    str(merged.tin),
+    str(merged.branchCode) || "00000",
+    str(merged.rdoCode),
+    str(merged.rdoName),
+    classification,
+    merged.taxRegime || current.taxRegime,
+    merged.vatStatus || current.vatStatus,
+    str(merged.lineOfBusiness),
+    str(merged.psicCode),
+    str(merged.registrationDate),
+    str(merged.streetAddress),
+    str(merged.barangay),
+    str(merged.cityMunicipality),
+    str(merged.province),
+    str(merged.zipCode),
+    str(merged.email),
+    str(merged.contactNumber),
     JSON.stringify(merged.requiredForms),
-    merged.ebirDirectory.trim(),
+    str(merged.ebirDirectory),
     merged.autoSyncEnabled ? 1 : 0,
     merged.matchTinOnSync ? 1 : 0,
     now,
@@ -3061,150 +3655,6 @@ function deleteFiledReturn(id) {
   const res = db.prepare("DELETE FROM filed_returns WHERE id = ? AND profile_id = ?").run(id, profileId);
   return Number(res.changes) > 0;
 }
-function listSavingsEntries(profileId) {
-  const db = getDb();
-  const targetProfileId = profileId ?? getActiveProfileId(db);
-  const rows = db.prepare(
-    "SELECT * FROM savings_entries WHERE profile_id = ? ORDER BY entry_date DESC, created_at DESC"
-  ).all(targetProfileId);
-  return rows.map((r) => ({
-    id: String(r.id),
-    entryType: String(r.entry_type),
-    formCode: String(r.form_code),
-    taxablePeriod: String(r.taxable_period),
-    amount: Number(r.amount),
-    entryDate: String(r.entry_date),
-    reference: String(r.reference),
-    notes: String(r.notes),
-    createdAt: String(r.created_at)
-  }));
-}
-function addSavingsEntry(input, profileId) {
-  const db = getDb();
-  const targetProfileId = profileId ?? getActiveProfileId(db);
-  const id = `sav_${crypto2.randomUUID()}`;
-  const now = (/* @__PURE__ */ new Date()).toISOString();
-  db.prepare(`
-    INSERT INTO savings_entries (
-      id, profile_id, entry_type, form_code, taxable_period, amount, entry_date, reference, notes, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id,
-    targetProfileId,
-    input.entryType,
-    normalizeFormCode(input.formCode),
-    input.taxablePeriod.trim(),
-    Math.max(0, Number(input.amount) || 0),
-    input.entryDate.trim(),
-    input.reference.trim(),
-    input.notes.trim(),
-    now
-  );
-  return {
-    ...input,
-    id,
-    formCode: normalizeFormCode(input.formCode),
-    createdAt: now
-  };
-}
-function updateSavingsEntry(id, patch) {
-  const db = getDb();
-  const profileId = getActiveProfileId(db);
-  const existing = db.prepare("SELECT * FROM savings_entries WHERE id = ? AND profile_id = ?").get(id, profileId);
-  if (!existing) return null;
-  const next = {
-    entryType: patch.entryType ?? String(existing.entry_type),
-    formCode: normalizeFormCode(patch.formCode ?? String(existing.form_code)),
-    taxablePeriod: (patch.taxablePeriod ?? String(existing.taxable_period)).trim(),
-    amount: patch.amount !== void 0 ? Math.max(0, Number(patch.amount) || 0) : Number(existing.amount),
-    entryDate: (patch.entryDate ?? String(existing.entry_date)).trim(),
-    reference: (patch.reference ?? String(existing.reference)).trim(),
-    notes: (patch.notes ?? String(existing.notes)).trim()
-  };
-  db.prepare(`
-    UPDATE savings_entries
-    SET entry_type = ?, form_code = ?, taxable_period = ?, amount = ?, entry_date = ?, reference = ?, notes = ?
-    WHERE id = ? AND profile_id = ?
-  `).run(
-    next.entryType,
-    next.formCode,
-    next.taxablePeriod,
-    next.amount,
-    next.entryDate,
-    next.reference,
-    next.notes,
-    id,
-    profileId
-  );
-  return {
-    id,
-    ...next,
-    createdAt: String(existing.created_at)
-  };
-}
-function deleteSavingsEntry(id) {
-  const db = getDb();
-  const profileId = getActiveProfileId(db);
-  const res = db.prepare("DELETE FROM savings_entries WHERE id = ? AND profile_id = ?").run(id, profileId);
-  return Number(res.changes) > 0;
-}
-function listSavingsTargets(profileId) {
-  const db = getDb();
-  const targetProfileId = profileId ?? getActiveProfileId(db);
-  const rows = db.prepare("SELECT * FROM savings_targets WHERE profile_id = ? ORDER BY due_date ASC").all(targetProfileId);
-  return rows.map((r) => ({
-    id: String(r.id),
-    formCode: String(r.form_code),
-    taxablePeriod: String(r.taxable_period),
-    dueDate: String(r.due_date),
-    targetAmount: Number(r.target_amount),
-    notes: String(r.notes),
-    updatedAt: String(r.updated_at)
-  }));
-}
-function upsertSavingsTarget(input, profileId) {
-  const db = getDb();
-  const targetProfileId = profileId ?? getActiveProfileId(db);
-  const now = (/* @__PURE__ */ new Date()).toISOString();
-  const id = input.id || `tgt_${crypto2.randomUUID()}`;
-  const normalizedCode = normalizeFormCode(input.formCode);
-  const amount = Math.max(0, Number(input.targetAmount) || 0);
-  db.prepare(`
-    INSERT INTO savings_targets (id, profile_id, form_code, taxable_period, due_date, target_amount, notes, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      form_code = excluded.form_code,
-      taxable_period = excluded.taxable_period,
-      due_date = excluded.due_date,
-      target_amount = excluded.target_amount,
-      notes = excluded.notes,
-      updated_at = excluded.updated_at
-  `).run(
-    id,
-    targetProfileId,
-    normalizedCode,
-    input.taxablePeriod.trim(),
-    input.dueDate.trim(),
-    amount,
-    (input.notes ?? "").trim(),
-    now
-  );
-  return {
-    id,
-    formCode: normalizedCode,
-    taxablePeriod: input.taxablePeriod.trim(),
-    dueDate: input.dueDate.trim(),
-    targetAmount: amount,
-    notes: (input.notes ?? "").trim(),
-    updatedAt: now
-  };
-}
-function deleteSavingsTarget(id) {
-  const db = getDb();
-  const profileId = getActiveProfileId(db);
-  const res = db.prepare("DELETE FROM savings_targets WHERE id = ? AND profile_id = ?").run(id, profileId);
-  return Number(res.changes) > 0;
-}
 function addScanLog(entry) {
   const db = getDb();
   const profileId = getActiveProfileId(db);
@@ -3354,31 +3804,22 @@ function clearTransactionalData(profileId) {
   }
   db.prepare("DELETE FROM return_attachments WHERE profile_id = ?").run(id);
   db.prepare("DELETE FROM filed_returns WHERE profile_id = ?").run(id);
-  db.prepare("DELETE FROM savings_entries WHERE profile_id = ?").run(id);
-  db.prepare("DELETE FROM savings_targets WHERE profile_id = ?").run(id);
   db.prepare("DELETE FROM scan_logs WHERE profile_id = ?").run(id);
 }
 function resetProfileAndData() {
   const db = getDb();
   const id = getActiveProfileId(db);
-  const now = (/* @__PURE__ */ new Date()).toISOString();
   clearTransactionalData(id);
-  db.prepare(`
-    UPDATE profiles SET
-      full_name = '', trade_name = '', tin = '', branch_code = '00000',
-      rdo_code = '', rdo_name = '', line_of_business = '', psic_code = '',
-      registration_date = '', street_address = '', barangay = '',
-      city_municipality = '', province = '', zip_code = '', email = '',
-      contact_number = '', required_forms_json = '[]', updated_at = ?
-    WHERE id = ?
-  `).run(now, id);
+  if (id > 0) {
+    db.prepare("DELETE FROM profiles WHERE id = ?").run(id);
+  }
+  const remaining = db.prepare("SELECT id FROM profiles ORDER BY id ASC LIMIT 1").get();
+  setMeta("active_profile_id", remaining ? String(remaining.id) : "0", db);
 }
 function exportFullBackup() {
   const db = getDb();
   const profileRows = db.prepare("SELECT * FROM profiles ORDER BY id ASC").all();
   const returnRows = db.prepare("SELECT * FROM filed_returns WHERE filing_status = 'FILED' ORDER BY date_filed DESC").all();
-  const entryRows = db.prepare("SELECT * FROM savings_entries ORDER BY entry_date DESC").all();
-  const targetRows = db.prepare("SELECT * FROM savings_targets ORDER BY due_date ASC").all();
   return {
     version: 2,
     exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -3414,28 +3855,6 @@ function exportFullBackup() {
       filingStatus: "FILED",
       notes: String(r.notes),
       syncedAt: String(r.synced_at)
-    })),
-    savingsEntries: entryRows.map((r) => ({
-      id: String(r.id),
-      profileId: Number(r.profile_id),
-      entryType: String(r.entry_type),
-      formCode: String(r.form_code),
-      taxablePeriod: String(r.taxable_period),
-      amount: Number(r.amount),
-      entryDate: String(r.entry_date),
-      reference: String(r.reference),
-      notes: String(r.notes),
-      createdAt: String(r.created_at)
-    })),
-    savingsTargets: targetRows.map((r) => ({
-      id: String(r.id),
-      profileId: Number(r.profile_id),
-      formCode: String(r.form_code),
-      taxablePeriod: String(r.taxable_period),
-      dueDate: String(r.due_date),
-      targetAmount: Number(r.target_amount),
-      notes: String(r.notes),
-      updatedAt: String(r.updated_at)
     }))
   };
 }
@@ -3449,19 +3868,14 @@ function importFullBackup(payload) {
     throw new Error("Backup file contains no taxpayer profiles.");
   }
   const db = getDb();
-  const now = (/* @__PURE__ */ new Date()).toISOString();
   const oldToNewProfileId = /* @__PURE__ */ new Map();
   let returnsRestored = 0;
-  let savingsRestored = 0;
-  let targetsRestored = 0;
   db.exec("BEGIN TRANSACTION;");
   try {
     const oldAtts = db.prepare("SELECT storage_name FROM return_attachments").all();
     db.exec(`
       DELETE FROM return_attachments;
       DELETE FROM filed_returns;
-      DELETE FROM savings_entries;
-      DELETE FROM savings_targets;
       DELETE FROM scan_logs;
       DELETE FROM profiles;
     `);
@@ -3543,46 +3957,6 @@ function importFullBackup(payload) {
       );
       returnsRestored++;
     }
-    const allowedEntryTypes = /* @__PURE__ */ new Set(["deposit", "withdrawal", "tax_payment"]);
-    const rawEntries = Array.isArray(obj.savingsEntries) ? obj.savingsEntries : [];
-    for (const rawE of rawEntries) {
-      if (!rawE || typeof rawE !== "object") continue;
-      const e = rawE;
-      const entryType = String(e.entryType || "");
-      const amount = Number(e.amount);
-      if (!allowedEntryTypes.has(entryType) || !Number.isFinite(amount) || amount < 0) continue;
-      addSavingsEntry(
-        {
-          entryType,
-          formCode: String(e.formCode || "1701Q"),
-          taxablePeriod: String(e.taxablePeriod || "General"),
-          amount,
-          entryDate: String(e.entryDate || now.slice(0, 10)),
-          reference: String(e.reference || ""),
-          notes: String(e.notes || "")
-        },
-        resolvePid(e.profileId)
-      );
-      savingsRestored++;
-    }
-    const rawTargets = Array.isArray(obj.savingsTargets) ? obj.savingsTargets : [];
-    for (const rawT of rawTargets) {
-      if (!rawT || typeof rawT !== "object") continue;
-      const t = rawT;
-      const amount = Number(t.targetAmount);
-      if (!Number.isFinite(amount) || amount < 0) continue;
-      upsertSavingsTarget(
-        {
-          formCode: String(t.formCode || "1701Q"),
-          taxablePeriod: String(t.taxablePeriod || "General"),
-          dueDate: String(t.dueDate || ""),
-          targetAmount: amount,
-          notes: String(t.notes || "")
-        },
-        resolvePid(t.profileId)
-      );
-      targetsRestored++;
-    }
     if (obj.settings && typeof obj.settings === "object") {
       saveSettings(obj.settings);
     }
@@ -3598,9 +3972,7 @@ function importFullBackup(payload) {
   }
   return {
     profilesRestored: oldToNewProfileId.size,
-    returnsRestored,
-    savingsRestored,
-    targetsRestored
+    returnsRestored
   };
 }
 
@@ -3632,6 +4004,11 @@ var SKIP_SCAN_DIRS = /* @__PURE__ */ new Set([
   "js",
   "classes",
   "logs",
+  "logfile",
+  "profile",
+  "profiles",
+  "taxpayer",
+  "taxpayers",
   "temp",
   "tmp",
   "install"
@@ -3640,15 +4017,30 @@ function getCandidateEbirDirectories() {
   const home = os.homedir();
   const list = [];
   if (process.platform === "win32") {
-    list.push(
-      { path: "C:\\eBIRForms", label: "eBIRForms Installation (C:\\eBIRForms)" },
-      { path: "C:\\eBIRForms\\IAF_RDO_Copy", label: "eBIRForms Default (IAF_RDO_Copy)" },
-      { path: "C:\\eBIRForms\\saves", label: "eBIRForms Default (saves)" },
-      { path: "C:\\Program Files (x86)\\eBIRForms", label: "Program Files (x86) eBIRForms" },
-      { path: "C:\\Program Files\\eBIRForms", label: "Program Files eBIRForms" },
-      { path: "D:\\eBIRForms", label: "Secondary Drive (D:\\eBIRForms)" },
-      { path: path5.join(home, "Documents", "eBIRForms"), label: "Documents\\eBIRForms" }
-    );
+    const seen = /* @__PURE__ */ new Set();
+    const pushUnique = (p, label) => {
+      const key = p.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push({ path: p, label });
+      }
+    };
+    pushUnique("C:\\eBIRForms", "eBIRForms Installation (C:\\eBIRForms)");
+    try {
+      for (const entry of fs5.readdirSync("C:\\", { withFileTypes: true })) {
+        if (entry.isDirectory() && /^ebirforms/i.test(entry.name) && entry.name.toLowerCase() !== "ebirforms") {
+          const full = path5.join("C:\\", entry.name);
+          pushUnique(full, `eBIRForms Installation (${full})`);
+        }
+      }
+    } catch {
+    }
+    pushUnique("C:\\eBIRForms\\IAF_RDO_Copy", "eBIRForms Default (IAF_RDO_Copy)");
+    pushUnique("C:\\eBIRForms\\saves", "eBIRForms Default (saves)");
+    pushUnique("C:\\Program Files (x86)\\eBIRForms", "Program Files (x86) eBIRForms");
+    pushUnique("C:\\Program Files\\eBIRForms", "Program Files eBIRForms");
+    pushUnique("D:\\eBIRForms", "Secondary Drive (D:\\eBIRForms)");
+    pushUnique(path5.join(home, "Documents", "eBIRForms"), "Documents\\eBIRForms");
   } else {
     list.push(
       { path: path5.join(home, "eBIRForms"), label: "Home eBIRForms Installation" },
@@ -3774,6 +4166,21 @@ function scanDirectoryAndSync(directoryOverride, trigger = "manual") {
   const resolvedDir = resolvedInput;
   const xmlFiles = Array.from(xmlSet);
   const profileTin = normalizeTin(profile.tin);
+  const allProfiles = listProfiles();
+  const profileByTinBranch = /* @__PURE__ */ new Map();
+  const profileByTin = /* @__PURE__ */ new Map();
+  for (const p of allProfiles) {
+    const pTin = normalizeTin(p.tin);
+    if (pTin.length !== 9) continue;
+    const branchKey = `${pTin}:${(p.branchCode || "00000").padStart(5, "0")}`;
+    const entry = { id: p.id, fullName: p.fullName };
+    if (!profileByTinBranch.has(branchKey) || p.id === profile.id) {
+      profileByTinBranch.set(branchKey, entry);
+    }
+    if (!profileByTin.has(pTin) || p.id === profile.id) {
+      profileByTin.set(pTin, entry);
+    }
+  }
   let filedImported = 0;
   let filedUpdated = 0;
   let draftsExcluded = 0;
@@ -3788,7 +4195,8 @@ function scanDirectoryAndSync(directoryOverride, trigger = "manual") {
       }
       const content = fs5.readFileSync(fullPath, "utf8");
       const fileHash = hashContent(content);
-      const parsed = parseEbirXml(content, path5.basename(fullPath), fullPath, fileHash);
+      const mtimeIso = stat.mtime instanceof Date && Number.isFinite(stat.mtime.getTime()) ? stat.mtime.toISOString().slice(0, 10) : void 0;
+      const parsed = parseEbirXml(content, path5.basename(fullPath), fullPath, fileHash, mtimeIso);
       if (!parsed.isValidXml) {
         invalidSkipped++;
         continue;
@@ -3797,11 +4205,24 @@ function scanDirectoryAndSync(directoryOverride, trigger = "manual") {
         draftsExcluded++;
         continue;
       }
-      if (profile.matchTinOnSync && profileTin.length === 9 && parsed.rawTin && parsed.rawTin.length === 9 && parsed.rawTin !== profileTin) {
+      let targetProfileId = profile.id;
+      if (parsed.rawTin && parsed.rawTin.length === 9) {
+        const matchedProfile = profileByTinBranch.get(`${parsed.rawTin}:${parsed.record.branchCode}`) ?? profileByTin.get(parsed.rawTin);
+        if (matchedProfile) {
+          targetProfileId = matchedProfile.id;
+          if (parsed.record.taxpayerName === "Unknown Taxpayer" && matchedProfile.fullName) {
+            parsed.record.taxpayerName = matchedProfile.fullName;
+          }
+        } else if (profile.id <= 0 || profile.matchTinOnSync && profileTin.length === 9 && parsed.rawTin !== profileTin) {
+          nonMatchingTinExcluded++;
+          continue;
+        }
+      }
+      if (targetProfileId <= 0) {
         nonMatchingTinExcluded++;
         continue;
       }
-      const action = upsertFiledReturn(parsed.record);
+      const action = upsertFiledReturn(parsed.record, targetProfileId);
       if (action === "inserted") filedImported++;
       else filedUpdated++;
     } catch {
@@ -3888,7 +4309,7 @@ function refreshDirectoryWatcher() {
     activeWatcher = null;
   }
   try {
-    activeWatcher = fs5.watch(target, { recursive: false }, (_eventType, filename) => {
+    activeWatcher = fs5.watch(target, { recursive: process.platform === "win32" }, (_eventType, filename) => {
       if (!filename) return;
       const lower = filename.toLowerCase();
       if (!lower.endsWith(".xml") && !lower.endsWith(".ebir")) return;
@@ -4174,8 +4595,6 @@ function buildBootstrapPayload() {
     profileOverviews: listProfileComplianceOverviews(),
     activeProfileId: getActiveProfileId(),
     filedReturns: listFiledReturns(),
-    savingsEntries: listSavingsEntries(),
-    savingsTargets: listSavingsTargets(),
     scanLogs: listScanLogs(20),
     detectedDirectories: detectEbirDirectories(),
     settings: getSettings(),
@@ -4191,6 +4610,92 @@ function buildSyncResponse(scanLog) {
     obligations: getObligationsForCurrentState(),
     detectedDirectories: detectEbirDirectories()
   };
+}
+function importEbirProfilesFromDisk(dirParam = "") {
+  const active = getProfile();
+  const candidates = [
+    dirParam,
+    active.ebirDirectory,
+    ...getCandidateEbirDirectories().map((c) => c.path)
+  ].filter(Boolean);
+  const scanned = scanAndAdaptEbirProfiles(candidates);
+  if (!scanned.format.detected || scanned.profiles.length === 0) {
+    return { scanned, imported: 0, updated: 0 };
+  }
+  const detectedDir = scanned.format.scannedDirectory;
+  const detectedRootDir = /^(?:profile|profiles|taxpayer|taxpayers)$/i.test(
+    path7.basename(detectedDir)
+  ) ? path7.dirname(detectedDir) : detectedDir;
+  const existing = listProfiles();
+  let blankSlot = existing.find((p) => !p.fullName.trim() && !p.tin.trim());
+  const initialActiveId = getActiveProfileId();
+  let imported = 0;
+  let updated = 0;
+  let firstImportedId = null;
+  for (const rec of scanned.profiles) {
+    const recTin9 = normalizeTin(rec.tin);
+    const match = existing.find(
+      (p) => recTin9.length === 9 && normalizeTin(p.tin) === recTin9 && (p.branchCode === rec.branchCode || !rec.branchCode && p.branchCode === "00000")
+    );
+    const rdoPreset = rec.rdoCode ? RDO_PRESETS.find((r) => r.code.toUpperCase() === rec.rdoCode.trim().toUpperCase()) : void 0;
+    const patch = {
+      ...rec.fullName ? { fullName: rec.fullName } : {},
+      ...rec.tradeName ? { tradeName: rec.tradeName } : {},
+      ...rec.tin ? { tin: rec.tin } : {},
+      ...rec.branchCode ? { branchCode: rec.branchCode } : {},
+      ...rec.rdoCode ? { rdoCode: rec.rdoCode } : {},
+      ...rdoPreset?.name ? { rdoName: rdoPreset.name } : {},
+      ...rec.lineOfBusiness ? { lineOfBusiness: rec.lineOfBusiness } : {},
+      ...rec.psicCode ? { psicCode: rec.psicCode } : {},
+      ...rec.streetAddress ? { streetAddress: rec.streetAddress } : {},
+      ...rec.barangay ? { barangay: rec.barangay } : {},
+      ...rec.cityMunicipality ? { cityMunicipality: rec.cityMunicipality } : {},
+      ...rec.province ? { province: rec.province } : {},
+      ...rec.zipCode ? { zipCode: rec.zipCode } : {},
+      ...rec.email ? { email: rec.email } : {},
+      ...rec.contactNumber ? { contactNumber: rec.contactNumber } : {},
+      ebirDirectory: dirParam || active.ebirDirectory || detectedRootDir
+    };
+    if (match) {
+      updateProfile(patch, match.id);
+      if (firstImportedId === null) firstImportedId = match.id;
+      updated++;
+    } else if (blankSlot) {
+      const saved = updateProfile(patch, blankSlot.id);
+      if (firstImportedId === null) firstImportedId = saved.id;
+      blankSlot = void 0;
+      imported++;
+    } else {
+      const created = createProfile(patch);
+      existing.push(created);
+      if (firstImportedId === null) firstImportedId = created.id;
+      imported++;
+    }
+  }
+  if (firstImportedId !== null) {
+    const wasBlank = !active.fullName.trim() && !active.tin.trim();
+    setActiveProfileId(wasBlank ? firstImportedId : initialActiveId);
+  }
+  if (imported > 0 || updated > 0) {
+    setMeta("ebir_profiles_auto_imported", "1");
+  }
+  return { scanned, imported, updated };
+}
+function autoImportEbirProfilesIfEmpty(dirParam = "") {
+  try {
+    if (getMeta("ebir_profiles_auto_imported") === "1") return 0;
+    const existing = listProfiles();
+    const isEmptyOrBlank = existing.length === 0 || existing.length === 1 && !existing[0].fullName.trim() && !existing[0].tin.trim();
+    if (!isEmptyOrBlank) return 0;
+    const result = importEbirProfilesFromDisk(dirParam);
+    if (result.imported > 0) {
+      refreshDirectoryWatcher();
+    }
+    return result.imported;
+  } catch (err) {
+    console.error("[server] Profile auto-import error:", err);
+    return 0;
+  }
 }
 async function startServer() {
   const profile = getProfile();
@@ -4322,6 +4827,7 @@ async function startServer() {
         res.status(404).json({ error: "Taxpayer profile not found." });
         return;
       }
+      setMeta("ebir_profiles_auto_imported", "1");
       refreshDirectoryWatcher();
       res.json({
         deleteResult,
@@ -4348,53 +4854,14 @@ async function startServer() {
   });
   app.post("/api/ebir/profile-format/import", (req, res) => {
     try {
-      const active = getProfile();
       const dirParam = typeof req.body?.directory === "string" ? req.body.directory.trim() : "";
-      const candidates = [
-        dirParam,
-        active.ebirDirectory,
-        ...getCandidateEbirDirectories().map((c) => c.path)
-      ].filter(Boolean);
-      const scanned = scanAndAdaptEbirProfiles(candidates);
+      const { scanned, imported, updated } = importEbirProfilesFromDisk(dirParam);
       if (!scanned.format.detected || scanned.profiles.length === 0) {
         res.status(404).json({
           error: scanned.format.notes || "No readable eBIRForms profile records found on disk.",
           format: scanned.format
         });
         return;
-      }
-      const existing = listProfiles();
-      let imported = 0;
-      let updated = 0;
-      for (const rec of scanned.profiles) {
-        const recTin9 = normalizeTin(rec.tin);
-        const match = existing.find(
-          (p) => recTin9.length === 9 && normalizeTin(p.tin) === recTin9
-        );
-        const patch = {
-          fullName: rec.fullName || void 0,
-          tradeName: rec.tradeName || void 0,
-          tin: rec.tin || void 0,
-          branchCode: rec.branchCode || void 0,
-          rdoCode: rec.rdoCode || void 0,
-          lineOfBusiness: rec.lineOfBusiness || void 0,
-          psicCode: rec.psicCode || void 0,
-          streetAddress: rec.streetAddress || void 0,
-          barangay: rec.barangay || void 0,
-          cityMunicipality: rec.cityMunicipality || void 0,
-          province: rec.province || void 0,
-          zipCode: rec.zipCode || void 0,
-          email: rec.email || void 0,
-          contactNumber: rec.contactNumber || void 0,
-          ebirDirectory: dirParam || active.ebirDirectory || scanned.format.scannedDirectory
-        };
-        if (match) {
-          updateProfile(patch, match.id);
-          updated++;
-        } else {
-          createProfile(patch);
-          imported++;
-        }
       }
       refreshDirectoryWatcher();
       res.json({
@@ -4441,14 +4908,20 @@ async function startServer() {
         updateProfile({ ebirDirectory: dirOverride });
         refreshDirectoryWatcher();
       }
+      autoImportEbirProfilesIfEmpty(dirOverride || "");
       const scanLog = scanDirectoryAndSync(dirOverride, "manual");
       res.json({
         ...buildSyncResponse(scanLog),
         profile: getProfile(),
+        profiles: listProfiles(),
+        profileOverviews: listProfileComplianceOverviews(),
+        activeProfileId: getActiveProfileId(),
         scanLogs: listScanLogs(20)
       });
-    } catch {
-      res.status(500).json({ error: "Failed to scan eBIRForms directory." });
+    } catch (err) {
+      console.error("[server] /api/sync error:", err);
+      const detail = err instanceof Error && err.message ? `: ${err.message}` : ".";
+      res.status(500).json({ error: `Failed to scan eBIRForms directory${detail}` });
     }
   });
   app.post("/api/returns/upload", (req, res) => {
@@ -4635,100 +5108,6 @@ async function startServer() {
       res.status(500).json({ error: "Failed to delete attachment." });
     }
   });
-  app.post("/api/savings/entries", (req, res) => {
-    try {
-      const b = req.body;
-      const allowedTypes = /* @__PURE__ */ new Set(["deposit", "withdrawal", "tax_payment"]);
-      const entryType = String(b?.entryType || "");
-      const amount = Number(b?.amount);
-      if (!allowedTypes.has(entryType) || !Number.isFinite(amount) || amount <= 0) {
-        res.status(400).json({ error: "Valid entry type and positive amount are required." });
-        return;
-      }
-      if (!String(b?.formCode || "").trim() || !String(b?.entryDate || "").trim()) {
-        res.status(400).json({ error: "Form code and entry date are required." });
-        return;
-      }
-      const entry = addSavingsEntry({
-        entryType,
-        formCode: String(b.formCode),
-        taxablePeriod: String(b.taxablePeriod || "").trim() || "General",
-        amount: Math.round(amount * 100) / 100,
-        entryDate: String(b.entryDate).trim(),
-        reference: String(b.reference || "").trim(),
-        notes: String(b.notes || "").trim()
-      });
-      res.status(201).json({ entry, savingsEntries: listSavingsEntries() });
-    } catch {
-      res.status(500).json({ error: "Failed to record savings entry." });
-    }
-  });
-  app.put("/api/savings/entries/:id", (req, res) => {
-    try {
-      const b = req.body;
-      const updated = updateSavingsEntry(String(req.params.id), {
-        entryType: b?.entryType,
-        formCode: b?.formCode,
-        taxablePeriod: b?.taxablePeriod,
-        amount: b?.amount !== void 0 ? Number(b.amount) : void 0,
-        entryDate: b?.entryDate,
-        reference: b?.reference,
-        notes: b?.notes
-      });
-      if (!updated) {
-        res.status(404).json({ error: "Savings entry not found." });
-        return;
-      }
-      res.json({ entry: updated, savingsEntries: listSavingsEntries() });
-    } catch {
-      res.status(500).json({ error: "Failed to update savings entry." });
-    }
-  });
-  app.delete("/api/savings/entries/:id", (req, res) => {
-    try {
-      const ok = deleteSavingsEntry(String(req.params.id));
-      if (!ok) {
-        res.status(404).json({ error: "Savings entry not found." });
-        return;
-      }
-      res.json({ savingsEntries: listSavingsEntries() });
-    } catch {
-      res.status(500).json({ error: "Failed to delete savings entry." });
-    }
-  });
-  app.post("/api/savings/targets", (req, res) => {
-    try {
-      const b = req.body;
-      const amount = Number(b?.targetAmount);
-      if (!String(b?.formCode || "").trim() || !String(b?.taxablePeriod || "").trim() || !Number.isFinite(amount) || amount <= 0) {
-        res.status(400).json({ error: "Form code, period, and positive target amount are required." });
-        return;
-      }
-      const target = upsertSavingsTarget({
-        id: typeof b?.id === "string" && b.id ? b.id : void 0,
-        formCode: String(b.formCode),
-        taxablePeriod: String(b.taxablePeriod),
-        dueDate: String(b.dueDate || "").trim(),
-        targetAmount: Math.round(amount * 100) / 100,
-        notes: String(b.notes || "")
-      });
-      res.status(201).json({ target, savingsTargets: listSavingsTargets() });
-    } catch {
-      res.status(500).json({ error: "Failed to save savings target." });
-    }
-  });
-  app.delete("/api/savings/targets/:id", (req, res) => {
-    try {
-      const ok = deleteSavingsTarget(String(req.params.id));
-      if (!ok) {
-        res.status(404).json({ error: "Savings target not found." });
-        return;
-      }
-      res.json({ savingsTargets: listSavingsTargets() });
-    } catch {
-      res.status(500).json({ error: "Failed to delete savings target." });
-    }
-  });
   app.put("/api/settings", (req, res) => {
     try {
       const saved = saveSettings(req.body || {});
@@ -4744,18 +5123,7 @@ async function startServer() {
       const profile2 = getProfile();
       let filename = "rjsp-bir-filed-returns.csv";
       let lines = [];
-      if (scope === "savings") {
-        filename = "rjsp-bir-tax-savings.csv";
-        const rows = listSavingsEntries();
-        lines.push(
-          ["Entry Date", "Type", "BIR Form", "Taxable Period", "Amount (PHP)", "Reference", "Notes"].map(csvEscape).join(",")
-        );
-        for (const r of rows) {
-          lines.push(
-            [r.entryDate, r.entryType, r.formCode, r.taxablePeriod, r.amount.toFixed(2), r.reference, r.notes].map(csvEscape).join(",")
-          );
-        }
-      } else if (scope === "obligations") {
+      if (scope === "obligations") {
         filename = "rjsp-bir-filing-schedule.csv";
         const rows = getObligationsForCurrentState();
         lines.push(
@@ -4854,6 +5222,7 @@ async function startServer() {
   app.post("/api/data/clear", (_req, res) => {
     try {
       resetProfileAndData();
+      setMeta("ebir_profiles_auto_imported", "1");
       refreshDirectoryWatcher();
       res.json(buildBootstrapPayload());
     } catch {
@@ -4921,6 +5290,11 @@ async function startServer() {
     console.log(`RJSP BIR server listening on http://${HOST}:${PORT}`);
     setTimeout(() => {
       try {
+        const before = getProfile();
+        const autoImportedCount = autoImportEbirProfilesIfEmpty(before.ebirDirectory);
+        if (autoImportedCount > 0) {
+          console.log(`[server] Startup eBIRForms profile auto-import: ${autoImportedCount} profile(s)`);
+        }
         const current = getProfile();
         if (current.autoSyncEnabled && current.ebirDirectory && fs7.existsSync(current.ebirDirectory)) {
           const log = scanDirectoryAndSync(current.ebirDirectory, "startup");

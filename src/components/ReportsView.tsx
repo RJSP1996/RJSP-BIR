@@ -9,7 +9,6 @@ import { formatDateReadable, formatPhp, formatTin } from '../../shared/birForms'
 import type {
   FiledReturn,
   FilingObligation,
-  SavingsEntry,
   TaxpayerProfile,
 } from '../../shared/types';
 import { api } from '../lib/api';
@@ -23,7 +22,6 @@ import {
 interface ReportsViewProps {
   profile: TaxpayerProfile;
   filedReturns: FiledReturn[];
-  savingsEntries: SavingsEntry[];
   obligations: FilingObligation[];
   currencySymbol: string;
   onRestoreBackup: (backupObject: unknown) => Promise<void>;
@@ -32,7 +30,6 @@ interface ReportsViewProps {
 export function ReportsView({
   profile,
   filedReturns,
-  savingsEntries,
   obligations,
   currencySymbol,
   onRestoreBackup,
@@ -45,7 +42,6 @@ export function ReportsView({
     payload: Record<string, unknown>;
     profileCount: number;
     returnCount: number;
-    savingsCount: number;
   } | null>(null);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -70,13 +66,11 @@ export function ReportsView({
         throw new Error('Backup file does not contain any taxpayer profiles.');
       }
       const returnCount = Array.isArray(parsed.filedReturns) ? parsed.filedReturns.length : 0;
-      const savingsCount = Array.isArray(parsed.savingsEntries) ? parsed.savingsEntries.length : 0;
       setPendingRestore({
         filename: file.name,
         payload: parsed,
         profileCount,
         returnCount,
-        savingsCount,
       });
     } catch (err) {
       setRestoreError(err instanceof Error ? err.message : 'Unable to parse JSON backup file.');
@@ -89,8 +83,8 @@ export function ReportsView({
   );
 
   const summary = useMemo(
-    () => computeTaxSummary(scopedReturns, savingsEntries, []),
-    [scopedReturns, savingsEntries]
+    () => computeTaxSummary(scopedReturns),
+    [scopedReturns]
   );
 
   const breakdown = useMemo(() => computeBreakdownByForm(scopedReturns), [scopedReturns]);
@@ -147,7 +141,7 @@ export function ReportsView({
       </div>
 
       {/* Download Actions Row */}
-      <section className="no-print grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <section className="no-print grid grid-cols-1 gap-4 sm:grid-cols-3">
         <button
           type="button"
           onClick={() => api.downloadCsv('returns', selectedYear)}
@@ -160,22 +154,6 @@ export function ReportsView({
             </div>
             <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
               {scopedReturns.length} confirmed return(s)
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => api.downloadCsv('savings')}
-          className="btn-tactile flex items-start gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-left hover:border-[var(--accent-border)] hover:bg-[var(--bg-surface-hover)]"
-        >
-          <Download className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" />
-          <div>
-            <div className="text-[13px] font-semibold text-[var(--text-primary)]">
-              Tax Savings CSV
-            </div>
-            <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-              {savingsEntries.length} reserve ledger entry(ies)
             </div>
           </div>
         </button>
@@ -253,8 +231,7 @@ export function ReportsView({
           <div className="mt-3 flex flex-col gap-3 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-100 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <strong className="font-semibold">Replace local database with {pendingRestore.filename}?</strong>{' '}
-              Found {pendingRestore.profileCount} profile(s), {pendingRestore.returnCount} filed return(s), and{' '}
-              {pendingRestore.savingsCount} savings entry(ies). Existing records will be replaced.
+              Found {pendingRestore.profileCount} profile(s) and {pendingRestore.returnCount} filed return(s). Existing records will be replaced.
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button

@@ -7,7 +7,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   AppSettings,
   BootstrapPayload,
-  SavingsEntry,
   TaxpayerProfile,
 } from '../shared/types';
 import { api, getDesktopBridge } from './lib/api';
@@ -23,7 +22,6 @@ import { ProfilesView } from './components/ProfilesView';
 import { ProfileView } from './components/ProfileView';
 import { ReportsView } from './components/ReportsView';
 import { ReturnsView } from './components/ReturnsView';
-import { SavingsView } from './components/SavingsView';
 import { SettingsView } from './components/SettingsView';
 import { SyncView } from './components/SyncView';
 import { NAV_ITEMS, Sidebar, type NavTab } from './components/Sidebar';
@@ -128,7 +126,7 @@ export default function App() {
     async (id: number) => {
       const next = await api.activateProfile(id);
       setData(next);
-      showToast(`Switched to ${next.profile.fullName || 'Untitled Profile'}.`);
+      showToast(`Switched to ${next.profile.fullName || 'Selected Profile'}.`);
     },
     [showToast]
   );
@@ -138,7 +136,7 @@ export default function App() {
       if (data && id !== data.activeProfileId) {
         const next = await api.activateProfile(id);
         setData(next);
-        showToast(`Switched to ${next.profile.fullName || 'Untitled Profile'}.`);
+        showToast(`Switched to ${next.profile.fullName || 'Selected Profile'}.`);
       }
       setActiveTab(tab);
     },
@@ -180,9 +178,8 @@ export default function App() {
         deleteResult.failedPaths.length > 0
           ? ` · ${deleteResult.failedPaths.length} file(s) could not be deleted`
           : '';
-      const resetNote = deleteResult.isResetToBlank ? ' (reset to blank profile)' : '';
       showToast(
-        `Deleted "${deleteResult.deletedProfileName}": ${parts.join(', ')}${failNote}${resetNote}.`,
+        `Deleted "${deleteResult.deletedProfileName}": ${parts.join(', ')}${failNote}.`,
         deleteResult.failedPaths.length > 0 ? 'error' : 'info'
       );
     },
@@ -199,6 +196,9 @@ export default function App() {
             ? {
                 ...prev,
                 profile: res.profile,
+                profiles: res.profiles ?? prev.profiles,
+                profileOverviews: res.profileOverviews ?? prev.profileOverviews,
+                activeProfileId: res.activeProfileId ?? prev.activeProfileId,
                 filedReturns: res.filedReturns,
                 obligations: res.obligations,
                 detectedDirectories: res.detectedDirectories,
@@ -283,45 +283,80 @@ export default function App() {
     [showToast]
   );
 
-  const handleAddSavingsEntry = useCallback(
-    async (payload: Omit<SavingsEntry, 'id' | 'createdAt'>) => {
-      const res = await api.addSavingsEntry(payload);
-      setData((prev) => (prev ? { ...prev, savingsEntries: res.savingsEntries } : prev));
-      showToast('Savings entry recorded.');
-    },
-    [showToast]
-  );
-
-  const handleDeleteSavingsEntry = useCallback(
-    async (id: string) => {
-      const res = await api.deleteSavingsEntry(id);
-      setData((prev) => (prev ? { ...prev, savingsEntries: res.savingsEntries } : prev));
-      showToast('Savings entry removed.');
-    },
-    [showToast]
-  );
-
-  const handleSaveSavingsTarget = useCallback(
-    async (payload: Parameters<typeof api.saveSavingsTarget>[0]) => {
-      const res = await api.saveSavingsTarget(payload);
-      setData((prev) => (prev ? { ...prev, savingsTargets: res.savingsTargets } : prev));
-      showToast('Savings target saved.');
-    },
-    [showToast]
-  );
-
-  const handleDeleteSavingsTarget = useCallback(
-    async (id: string) => {
-      const res = await api.deleteSavingsTarget(id);
-      setData((prev) => (prev ? { ...prev, savingsTargets: res.savingsTargets } : prev));
-      showToast('Savings target removed.');
-    },
-    [showToast]
-  );
-
   const handleUpdateSettings = useCallback(async (patch: Partial<AppSettings>) => {
     const res = await api.updateSettings(patch);
     setData((prev) => (prev ? { ...prev, settings: res.settings } : prev));
+    if (patch.launchOnStartup !== undefined || patch.minimizeToTray !== undefined) {
+      const bridge = getDesktopBridge();
+      void bridge?.setDesktopPrefs?.({
+        launchOnStartup: res.settings.launchOnStartup,
+        minimizeToTray: res.settings.minimizeToTray,
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge || !data) return;
+
+    let cancelled = false;
+    bridge
+      .getDesktopPrefs?.()
+      .then((prefs) => {
+        if (cancelled) return;
+        setData((prev) => {
+          if (!prev) return prev;
+          if (
+            prev.settings.launchOnStartup === prefs.launchOnStartup &&
+            prev.settings.minimizeToTray === prefs.minimizeToTray
+          ) {
+            return prev;
+          }
+          void api.updateSettings({
+            launchOnStartup: prefs.launchOnStartup,
+            minimizeToTray: prefs.minimizeToTray,
+          });
+          return {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              launchOnStartup: prefs.launchOnStartup,
+              minimizeToTray: prefs.minimizeToTray,
+            },
+          };
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [Boolean(data)]);
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+
+    const unsubscribe = bridge.onDesktopPrefsChange?.((prefs) => {
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              settings: {
+                ...prev.settings,
+                launchOnStartup: prefs.launchOnStartup,
+                minimizeToTray: prefs.minimizeToTray,
+              },
+            }
+          : prev
+      );
+      void api.updateSettings({
+        launchOnStartup: prefs.launchOnStartup,
+        minimizeToTray: prefs.minimizeToTray,
+      });
+    });
+
+    return () => unsubscribe?.();
   }, []);
 
   const handleClearAllData = useCallback(async () => {
@@ -334,9 +369,9 @@ export default function App() {
     async (backupObject: unknown) => {
       const res = await api.restoreJsonBackup(backupObject);
       setData(res.bootstrap);
-      const { profilesRestored, returnsRestored, savingsRestored } = res.summary;
+      const { profilesRestored, returnsRestored } = res.summary;
       showToast(
-        `Backup restored: ${profilesRestored} profile(s), ${returnsRestored} return(s), ${savingsRestored} savings entry(ies).`
+        `Backup restored: ${profilesRestored} profile(s), ${returnsRestored} return(s).`
       );
     },
     [showToast]
@@ -411,10 +446,7 @@ export default function App() {
   );
 
   const stats = useMemo(
-    () =>
-      data
-        ? computeTaxSummary(yearScopedReturns, data.savingsEntries, data.savingsTargets)
-        : computeTaxSummary([], [], []),
+    () => (data ? computeTaxSummary(yearScopedReturns) : computeTaxSummary([])),
     [data, yearScopedReturns]
   );
 
@@ -519,6 +551,7 @@ export default function App() {
       <TitleBar
         activeSectionTitle={activeNavTitle}
         onOpenMobileMenu={() => setMobileMenuOpen(true)}
+        minimizeToTray={data.settings.minimizeToTray}
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden print:overflow-visible">
@@ -606,25 +639,10 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'savings' && (
-              <SavingsView
-                entries={data.savingsEntries}
-                targets={data.savingsTargets}
-                stats={stats}
-                currencySymbol={data.settings.currencySymbol}
-                requiredForms={data.profile.requiredForms}
-                onAddEntry={handleAddSavingsEntry}
-                onDeleteEntry={handleDeleteSavingsEntry}
-                onSaveTarget={handleSaveSavingsTarget}
-                onDeleteTarget={handleDeleteSavingsTarget}
-              />
-            )}
-
             {activeTab === 'reports' && (
               <ReportsView
                 profile={data.profile}
                 filedReturns={data.filedReturns}
-                savingsEntries={data.savingsEntries}
                 obligations={data.obligations}
                 currencySymbol={data.settings.currencySymbol}
                 onRestoreBackup={handleRestoreBackup}
