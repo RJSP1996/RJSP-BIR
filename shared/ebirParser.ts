@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { formatTin, normalizeFormCode, normalizeTin } from './birForms';
-import type { ParsedReturnResult } from './types';
+import { formatTin, normalizeFormCode, normalizeTin } from './birForms.ts';
+import type { ParsedReturnResult } from './types.ts';
 
 function decodeXmlEntities(input: string): string {
   return input

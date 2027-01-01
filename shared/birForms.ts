@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { BirFormDefinition, CalendarDeadline, FiledReturn, FilingObligation } from './types';
+import type { BirFormDefinition, CalendarDeadline, FiledReturn, FilingObligation } from './types.ts';
 
 export const BIR_FORMS_CATALOG: BirFormDefinition[] = [
   {
